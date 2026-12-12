@@ -210,12 +210,29 @@ where
 {
     let details = DisplayErrorContext(&error);
     if error.code() == Some("AccessDeniedException") {
-        anyhow!(
-            "{operation} was denied. Listing models requires the `bedrock:{operation}` \
-             permission: {details}"
+        anyhow!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", operation);
+        let __zed_i18n_arg_1 = format!("{}", details);
+        localization::format_message(
+            "{operation} was denied. Listing models requires the `bedrock:{operation}` permission: {details}",
+            &[
+                ("operation", __zed_i18n_arg_0),
+                ("details", __zed_i18n_arg_1)
+            ],
         )
+    })
     } else {
-        anyhow!("{operation} failed: {details}")
+        anyhow!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", operation);
+        let __zed_i18n_arg_1 = format!("{}", details);
+        localization::format_message(
+            "{operation} failed: {details}",
+            &[
+                ("operation", __zed_i18n_arg_0),
+                ("details", __zed_i18n_arg_1)
+            ],
+        )
+    })
     }
 }
 
@@ -262,7 +279,7 @@ pub async fn list_models(
     };
     futures::select_biased! {
         result = listing.fuse() => result,
-        _ = deadline.fuse() => Err(anyhow!("model listing deadline exceeded")),
+        _ = deadline.fuse() => Err(anyhow!(localization::localized_str!("model listing deadline exceeded"))),
     }
 }
 

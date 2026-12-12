@@ -35,7 +35,15 @@ pub fn parse_model_catalog(
     let catalog = serde_json::from_str::<serde_json::Value>(catalog)?;
     let provider = catalog
         .get(provider_key)
-        .ok_or_else(|| anyhow!("OpenCode catalog is missing {provider_key}"))?;
+        .ok_or_else(|| anyhow!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", provider_key);
+        localization::format_message(
+            "OpenCode catalog is missing {provider_key}",
+            &[
+                ("provider_key", __zed_i18n_arg_0)
+            ],
+        )
+    }))?;
     let provider = serde_json::from_value::<CatalogProvider>(provider.clone())?;
     let model_ids = available_models.map_or_else(
         || {
@@ -127,7 +135,7 @@ pub fn parse_model_catalog(
         })
         .collect::<Vec<_>>();
     if compatible_candidate_count > 0 && models.is_empty() {
-        bail!("OpenCode model metadata did not contain any compatible models");
+        bail!(localization::localized_str!("OpenCode model metadata did not contain any compatible models"));
     }
     Ok(models)
 }

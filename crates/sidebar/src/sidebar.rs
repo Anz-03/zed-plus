@@ -1008,7 +1008,7 @@ impl Sidebar {
 
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search threads…", window, cx);
+            editor.set_placeholder_text(localization::localized_str!("Search threads…"), window, cx);
             editor
         });
         let rename_editor = cx.new(|cx| Editor::single_line(window, cx));
@@ -2483,7 +2483,7 @@ impl Sidebar {
                         .size(IconSize::XSmall)
                         .color(Color::Muted),
                 )
-                .tooltip(Tooltip::text("Remote Project"))
+                .tooltip(Tooltip::text(localization::localized_str!("Remote Project")))
                 .into_any_element(),
         )
     }
@@ -2606,11 +2606,17 @@ impl Sidebar {
                         })
                         .when(waiting_thread_count > 0, |this| {
                             let tooltip_text = if waiting_thread_count == 1 {
-                                "1 thread is waiting for confirmation".to_string()
+                                localization::localized_str!("1 thread is waiting for confirmation").to_string()
                             } else {
-                                format!(
-                                    "{waiting_thread_count} threads are waiting for confirmation",
-                                )
+                                {
+        let __zed_i18n_arg_0 = format!("{}", waiting_thread_count);
+        localization::format_message(
+            "{waiting_thread_count} threads are waiting for confirmation",
+            &[
+                ("waiting_thread_count", __zed_i18n_arg_0)
+            ],
+        )
+    }
                             };
                             this.child(
                                 div()
@@ -2711,7 +2717,7 @@ impl Sidebar {
                             Color::Custom(cx.theme().colors().icon_placeholder.opacity(0.1)),
                         ))
                         .child(
-                            Label::new("No threads yet")
+                            Label::new(localization::localized_str!("No threads yet"))
                                 .size(LabelSize::Small)
                                 .color(Color::Placeholder),
                         ),
@@ -2768,7 +2774,7 @@ impl Sidebar {
             let key = key.clone();
             return button
                 .tooltip(move |_, cx| {
-                    Tooltip::for_action_in("Start New Agent Thread", &NewThread, &focus_handle, cx)
+                    Tooltip::for_action_in(localization::localized_str!("Start New Agent Thread"), &NewThread, &focus_handle, cx)
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.set_group_expanded(&key, true, cx);
@@ -2795,7 +2801,7 @@ impl Sidebar {
         )))
         .with_handle(menu_handle)
         .trigger_with_tooltip(button, move |_, cx| {
-            Tooltip::for_action_in("Start New Agent Thread", &NewThread, &focus_handle, cx)
+            Tooltip::for_action_in(localization::localized_str!("Start New Agent Thread"), &NewThread, &focus_handle, cx)
         })
         .anchor(gpui::Anchor::TopLeft)
         .on_open(Rc::new({
@@ -2826,7 +2832,7 @@ impl Sidebar {
                 window,
                 cx,
                 move |mut menu, _window, cx| {
-                    menu = menu.header("New Thread In…");
+                    menu = menu.header(localization::localized_str!("New Thread In…"));
 
                     for (workspace_index, (workspace, labels)) in open_workspaces
                         .iter()
@@ -2908,12 +2914,17 @@ impl Sidebar {
                             .and_then(|workspace_index| workspace_labels.get(workspace_index))
                             .filter(|_| is_named)
                             .map_or_else(
-                                || "Create New Worktree…".to_string(),
+                                || localization::localized_str!("Create New Worktree…").to_string(),
                                 |labels| {
-                                    format!(
-                                        "Create New Worktree in {}…",
-                                        labels.iter().map(|label| label.text()).join(" • ")
-                                    )
+                                    {
+        let __zed_i18n_arg_0 = format!("{}", labels.iter().map(|label| label.text()).join(" • "));
+        localization::format_message(
+            "Create New Worktree in {}…",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    }
                                 },
                             );
                         if !has_creation_submenu {
@@ -2947,13 +2958,18 @@ impl Sidebar {
                                     current_branch.as_deref(),
                                 );
                                 for target in targets {
-                                    let label = format!(
-                                        "Based on {}",
-                                        target.branch_label(
+                                    let label = {
+        let __zed_i18n_arg_0 = format!("{}", target.branch_label(
                                             has_multiple_repositories,
                                             current_branch.as_deref(),
-                                        )
-                                    );
+                                        ));
+        localization::format_message(
+            "Based on {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    };
                                     let branch_target = target.branch_target();
                                     let workspace = base_workspace.clone();
                                     submenu = submenu.entry(label, None, move |window, cx| {
@@ -3148,7 +3164,7 @@ impl Sidebar {
 
                         let menu = menu.when(show_multi_project_entries, |this| {
                             this.entry(
-                                "Open Project in New Window",
+                                localization::localized_str!("Open Project in New Window"),
                                 Some(Box::new(workspace::MoveProjectToNewWindow)),
                                 {
                                     let project_group_key = project_group_key.clone();
@@ -3183,12 +3199,12 @@ impl Sidebar {
                                                 Some(TextSize::Default.rems(cx).into()),
                                                 false,
                                             ))
-                                            .child(Label::new("-click").color(Color::Muted));
+                                            .child(Label::new(localization::localized_str!("-click")).color(Color::Muted));
 
                                         let label = if has_threads {
-                                            "Focus Last Project"
+                                            localization::localized_str!("Focus Last Project")
                                         } else {
-                                            "Focus Project"
+                                            localization::localized_str!("Focus Project")
                                         };
 
                                         h_flex()
@@ -3226,7 +3242,7 @@ impl Sidebar {
                         let menu = if open_workspaces.is_empty() {
                             menu
                         } else {
-                            let mut menu = menu.separator().header("Open Worktrees");
+                            let mut menu = menu.separator().header(localization::localized_str!("Open Worktrees"));
 
                             for (
                                 workspace_index,
@@ -3304,7 +3320,7 @@ impl Sidebar {
                                                     )
                                                     .icon_size(IconSize::Small)
                                                     .visible_on_hover(&row_group_name)
-                                                    .tooltip(Tooltip::text("Close Worktree"))
+                                                    .tooltip(Tooltip::text(localization::localized_str!("Close Worktree")))
                                                     .on_click(move |_, window, cx| {
                                                         cx.stop_propagation();
                                                         window.prevent_default();
@@ -3361,7 +3377,7 @@ impl Sidebar {
                                 let project_group_key = project_group_key.clone();
                                 let weak_menu = weak_menu.clone();
                                 menu = menu.separator();
-                                menu = menu.entry("Switch Worktree…", None, move |window, cx| {
+                                menu = menu.entry(localization::localized_str!("Switch Worktree…"), None, move |window, cx| {
                                     let multi_workspace = multi_workspace.clone();
                                     let project_group_key = project_group_key.clone();
                                     let weak_menu = weak_menu.clone();
@@ -3392,7 +3408,7 @@ impl Sidebar {
 
                             this.separator()
                                 .item(
-                                    ContextMenuEntry::new("Move Up")
+                                    ContextMenuEntry::new(localization::localized_str!("Move Up"))
                                         .action(Box::new(MoveProjectUp))
                                         .disabled(!can_move_up)
                                         .handler(move |window, cx| {
@@ -3405,7 +3421,7 @@ impl Sidebar {
                                         }),
                                 )
                                 .item(
-                                    ContextMenuEntry::new("Move Down")
+                                    ContextMenuEntry::new(localization::localized_str!("Move Down"))
                                         .action(Box::new(MoveProjectDown))
                                         .disabled(!can_move_down)
                                         .handler(move |window, cx| {
@@ -3421,7 +3437,7 @@ impl Sidebar {
 
                         let project_group_key = project_group_key.clone();
                         let remove_multi_workspace = multi_workspace.clone();
-                        menu.separator().entry("Remove", None, move |window, cx| {
+                        menu.separator().entry(localization::localized_str!("Remove"), None, move |window, cx| {
                             remove_multi_workspace
                                 .update(cx, |multi_workspace, cx| {
                                     multi_workspace
@@ -4036,7 +4052,7 @@ impl Sidebar {
     fn show_no_thread_summary_model_toast(workspace: Entity<Workspace>, cx: &mut App) {
         Self::show_thread_title_toast(
             workspace,
-            "No model is configured for summarizing thread titles.",
+            localization::localized_str!("No model is configured for summarizing thread titles."),
             cx,
         );
     }
@@ -4487,7 +4503,15 @@ impl Sidebar {
                                             Toast::new(
                                                 NotificationId::unique::<RestoreWorktreeErrorToast>(
                                                 ),
-                                                format!("Failed to restore worktree: {error:#}"),
+                                                {
+        let __zed_i18n_arg_0 = format!("{:#}", error);
+        localization::format_message(
+            "Failed to restore worktree: {error:#}",
+            &[
+                ("error", __zed_i18n_arg_0)
+            ],
+        )
+    },
                                             )
                                             .autohide(),
                                             cx,
@@ -6579,7 +6603,7 @@ impl Sidebar {
                         let focus_handle = focus_handle.clone();
                         move |_window, cx| {
                             Tooltip::for_action_in(
-                                "Rename Thread",
+                                localization::localized_str!("Rename Thread"),
                                 &RenameSelectedThread,
                                 &focus_handle,
                                 cx,
@@ -6607,9 +6631,9 @@ impl Sidebar {
                             .style(ButtonStyle::Tinted(TintColor::Error))
                             .tooltip(Tooltip::text(
                                 if thread.status == AgentThreadStatus::Unconfirmed {
-                                    "Request Stop (Activity Unconfirmed)"
+                                    localization::localized_str!("Request Stop (Activity Unconfirmed)")
                                 } else {
-                                    "Stop Generation"
+                                    localization::localized_str!("Stop Generation")
                                 },
                             ))
                             .on_click(cx.listener(move |this, _, _window, cx| {
@@ -6625,7 +6649,7 @@ impl Sidebar {
                                 .hover_background(button_hover_bg)
                                 .active_background(button_active_bg)
                                 .icon_size(IconSize::Small)
-                                .tooltip(Tooltip::text("Discard Draft"))
+                                .tooltip(Tooltip::text(localization::localized_str!("Discard Draft")))
                                 .on_click({
                                     let thread_workspace = thread_workspace.clone();
                                     cx.listener(move |this, _, window, cx| {
@@ -6648,7 +6672,7 @@ impl Sidebar {
                                     let focus_handle = focus_handle.clone();
                                     move |_window, cx| {
                                         Tooltip::for_action_in(
-                                            "Archive Thread",
+                                            localization::localized_str!("Archive Thread"),
                                             &ArchiveSelectedThread,
                                             &focus_handle,
                                             cx,
@@ -6735,7 +6759,7 @@ impl Sidebar {
                     let rename_title = rename_title.clone();
                     let folder_paths = folder_paths.clone();
                     ContextMenu::build(_window, cx, move |mut menu, _window, _cx| {
-                        menu = menu.entry("Rename Title", None, {
+                        menu = menu.entry(localization::localized_str!("Rename Title"), None, {
                             let sidebar = sidebar.clone();
                             let rename_title = rename_title.clone();
                             move |window, cx| {
@@ -6754,7 +6778,7 @@ impl Sidebar {
                         });
 
                         if is_zed_thread {
-                            menu = menu.entry("Regenerate Thread Title", None, {
+                            menu = menu.entry(localization::localized_str!("Regenerate Thread Title"), None, {
                                 let session_id = session_id.clone();
                                 let sidebar = sidebar.clone();
                                 let thread_workspace = thread_workspace.clone();
@@ -6776,7 +6800,7 @@ impl Sidebar {
                         }
 
                         if can_open_as_markdown {
-                            menu = menu.entry("Open Thread as Markdown", None, {
+                            menu = menu.entry(localization::localized_str!("Open Thread as Markdown"), None, {
                                 let session_id = session_id.clone();
                                 let markdown_title = markdown_title.clone();
                                 let thread_workspace = thread_workspace.clone();
@@ -6813,7 +6837,7 @@ impl Sidebar {
                             });
                         }
 
-                        menu.separator().entry("Archive Thread", None, {
+                        menu.separator().entry(localization::localized_str!("Archive Thread"), None, {
                             let session_id = session_id.clone();
                             move |window, cx| {
                                 sidebar
@@ -6895,7 +6919,7 @@ impl Sidebar {
                             let focus_handle = focus_handle.clone();
                             move |_window, cx| {
                                 Tooltip::for_action_in(
-                                    "Close Terminal",
+                                    localization::localized_str!("Close Terminal"),
                                     &ArchiveSelectedThread,
                                     &focus_handle,
                                     cx,
@@ -6933,7 +6957,7 @@ impl Sidebar {
                 let sidebar = sidebar.clone();
                 let rename_title = rename_title.clone();
                 ContextMenu::build(window, cx, move |menu, _window, _cx| {
-                    menu.entry("Rename Title", None, move |window, cx| {
+                    menu.entry(localization::localized_str!("Rename Title"), None, move |window, cx| {
                         sidebar
                             .update(cx, |sidebar, cx| {
                                 sidebar.start_renaming_entry(
@@ -7000,7 +7024,7 @@ impl Sidebar {
                 IconButton::new("open-project", IconName::FolderAdd)
                     .icon_size(IconSize::Small)
                     .selected_style(ButtonStyle::Tinted(TintColor::Accent)),
-                |_window, cx| Tooltip::for_action("Add Project", &OpenRecent::default(), cx),
+                |_window, cx| Tooltip::for_action(localization::localized_str!("Add Project"), &OpenRecent::default(), cx),
             )
             .offset(gpui::Point {
                 x: px(-2.0),
@@ -7555,9 +7579,9 @@ impl Sidebar {
     fn render_no_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_query = self.has_filter_query(cx);
         let message = if has_query {
-            "No threads match your search."
+            localization::localized_str!("No threads match your search.")
         } else {
-            "No threads yet"
+            localization::localized_str!("No threads yet")
         };
 
         v_flex()
@@ -7575,7 +7599,7 @@ impl Sidebar {
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ProjectEmptyState::new(
-            "Threads Sidebar",
+            localization::localized_str!("Threads Sidebar"),
             self.focus_handle(cx),
             KeyBinding::for_action(&workspace::Open::default(), cx),
         )
@@ -7678,7 +7702,7 @@ impl Sidebar {
                                 this.child(
                                     IconButton::new("clear_filter", IconName::Close)
                                         .icon_size(IconSize::Small)
-                                        .tooltip(Tooltip::text("Clear Search"))
+                                        .tooltip(Tooltip::text(localization::localized_str!("Clear Search")))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.reset_filter_editor_text(window, cx);
                                             this.update_entries(cx);
@@ -7741,7 +7765,7 @@ impl Sidebar {
                                 h_flex()
                                     .gap_2()
                                     .justify_between()
-                                    .child(Label::new("Toggle Sidebar"))
+                                    .child(Label::new(localization::localized_str!("Toggle Sidebar")))
                                     .child(KeyBinding::for_action(&ToggleWorkspaceSidebar, cx)),
                             )
                             .child(
@@ -7751,7 +7775,7 @@ impl Sidebar {
                                     .border_t_1()
                                     .border_color(cx.theme().colors().border_variant)
                                     .justify_between()
-                                    .child(Label::new("Focus Sidebar"))
+                                    .child(Label::new(localization::localized_str!("Focus Sidebar")))
                                     .child(KeyBinding::for_action(&FocusWorkspaceSidebar, cx)),
                             )
                             .into_any_element()
@@ -7783,9 +7807,9 @@ impl Sidebar {
                     .toggle_state(is_archive)
                     .tooltip(move |_, cx| {
                         let label = if is_archive {
-                            "Hide Thread History"
+                            localization::localized_str!("Hide Thread History")
                         } else {
-                            "Show Thread History"
+                            localization::localized_str!("Show Thread History")
                         };
                         Tooltip::for_action(label, &ToggleThreadHistory, cx)
                     })
@@ -8537,7 +8561,7 @@ pub fn dump_workspace_info(
         });
 
         let buffer = cx.new(|cx| {
-            editor::MultiBuffer::singleton(buffer, cx).with_title("Workspace Info".into())
+            editor::MultiBuffer::singleton(buffer, cx).with_title(localization::localized_str!("Workspace Info").into())
         });
 
         _this.update_in(cx, |workspace, window, cx| {

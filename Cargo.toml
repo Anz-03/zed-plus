@@ -122,6 +122,7 @@ members = [
     "crates/json_schema_store",
     "crates/keymap_editor",
     "crates/language",
+    "crates/localization",
     "crates/language_core",
     "crates/language_detection",
     "crates/language_extension",
@@ -401,6 +402,7 @@ journal = { path = "crates/journal" }
 json_schema_store = { path = "crates/json_schema_store" }
 keymap_editor = { path = "crates/keymap_editor" }
 language = { path = "crates/language" }
+localization = { path = "crates/localization" }
 language_core = { path = "crates/language_core" }
 language_detection = { path = "crates/language_detection" }
 language_extension = { path = "crates/language_extension" }

@@ -287,8 +287,8 @@ fn launcher_path() -> Result<PathBuf> {
     // The launcher has to itself be a console-subsystem program, so it's implemented
     // in the CLI executable.
     let launcher = util::get_zed_cli_path()
-        .context("in a development build, run `cargo build -p cli`")
-        .context("could not find the Zed CLI, which starts sandboxed commands")?;
+        .context(localization::localized_str!("in a development build, run `cargo build -p cli`"))
+        .context(localization::localized_str!("could not find the Zed CLI, which starts sandboxed commands"))?;
     Ok(dunce::simplified(&launcher).to_path_buf())
 }
 
@@ -301,7 +301,7 @@ pub(crate) fn check_available() -> Result<()> {
 fn check_version_supported() -> Result<()> {
     ensure!(
         exports()?.supports_version(1, 0)?,
-        "this Windows build does not support Process Security Environment 1.0"
+        localization::localized_str!("this Windows build does not support Process Security Environment 1.0")
     );
     Ok(())
 }
@@ -719,7 +719,7 @@ fn exports() -> Result<&'static Exports> {
             })
         })
         .as_ref()
-        .context("Process Security Environment is unavailable: processmodel.dll is missing or incomplete")
+        .context(localization::localized_str!("Process Security Environment is unavailable: processmodel.dll is missing or incomplete"))
 }
 
 impl Exports {

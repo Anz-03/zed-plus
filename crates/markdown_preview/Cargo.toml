@@ -13,6 +13,7 @@ path = "src/markdown_preview.rs"
 doctest = false
 
 [dependencies]
+localization.workspace = true
 anyhow.workspace = true
 db.workspace = true
 editor.workspace = true

@@ -3574,11 +3574,11 @@ fn show_free_plan_edit_predictions_ended_notice_once(user_store: &Entity<UserSto
         |cx| {
             cx.new(|cx| {
                 MessageNotification::new(
-                    "Edit predictions are no longer included in the Free plan. \
-                    Upgrade to Pro for unlimited edit predictions.",
+                    localization::localized_str!("Edit predictions are no longer included in the Free plan. \
+                    Upgrade to Pro for unlimited edit predictions."),
                     cx,
                 )
-                .primary_message("Upgrade")
+                .primary_message(localization::localized_str!("Upgrade"))
                 .primary_on_click(|_window, cx| {
                     telemetry::event!(
                         "Upgrade To Pro Clicked",

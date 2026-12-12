@@ -70,7 +70,7 @@ fn notify_release_notes_failed_to_show(
 
     impl WorkspaceError for ReleaseNotesError {
         fn primary_message(&self) -> SharedString {
-            "Couldn't load release notes".into()
+            localization::localized_str!("Couldn't load release notes").into()
         }
         fn severity(&self) -> ErrorSeverity {
             ErrorSeverity::Error
@@ -78,7 +78,7 @@ fn notify_release_notes_failed_to_show(
         fn primary_action(&self) -> ErrorAction {
             self.url
                 .clone()
-                .map(|url| ErrorAction::link("View in Browser", url))
+                .map(|url| ErrorAction::link(localization::localized_str!("View in Browser"), url))
                 .unwrap_or_else(ErrorAction::dismiss)
         }
     }
@@ -211,17 +211,17 @@ fn announcement_for_version(version: &Version, cx: &App) -> Option<AnnouncementC
     }
 
     Some(AnnouncementContent {
-        heading: "Introducing Delta".into(),
+        heading: localization::localized_str!("Introducing Delta").into(),
         description:
-            "Built on DeltaDB, so your threads and code stay in sync across machines and teammates."
+            localization::localized_str!("Built on DeltaDB, so your threads and code stay in sync across machines and teammates.")
                 .into(),
         bullet_items: vec![
-            "Made by the Zed team, with the same quality and performance".into(),
-            "Work with teammates and agents in the same thread, live or later".into(),
-            "Pick up your thread on the web or your phone, without committing or pushing".into(),
+            localization::localized_str!("Made by the Zed team, with the same quality and performance").into(),
+            localization::localized_str!("Work with teammates and agents in the same thread, live or later").into(),
+            localization::localized_str!("Pick up your thread on the web or your phone, without committing or pushing").into(),
         ],
-        primary_action_label: "Try Delta".into(),
-        secondary_action_label: "Learn More".into(),
+        primary_action_label: localization::localized_str!("Try Delta").into(),
+        secondary_action_label: localization::localized_str!("Learn More").into(),
         primary_action_url: "https://delta.dev/".into(),
         secondary_action_url: "https://delta.dev/docs/getting-started".into(),
     })
@@ -324,8 +324,18 @@ fn show_update_notification(cx: &mut App) {
             move |cx| {
                 let workspace_handle = cx.entity().downgrade();
                 cx.new(|cx| {
-                    MessageNotification::new(format!("Updated to {app_name} {}", version), cx)
-                        .primary_message("View Release Notes")
+                    MessageNotification::new({
+        let __zed_i18n_arg_0 = format!("{}", version);
+        let __zed_i18n_arg_1 = format!("{}", app_name);
+        localization::format_message(
+            "Updated to {app_name} {}",
+            &[
+                ("app_name", __zed_i18n_arg_1),
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    }, cx)
+                        .primary_message(localization::localized_str!("View Release Notes"))
                         .primary_on_click(move |window, cx| {
                             if let Some(workspace) = workspace_handle.upgrade() {
                                 workspace.update(cx, |workspace, cx| {

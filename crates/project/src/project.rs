@@ -4779,7 +4779,7 @@ impl Project {
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<DebuggerHoverVariable>>> {
         let Some(session) = self.dap_store.read(cx).session_by_id(session_id) else {
-            return Task::ready(Err(anyhow!("debug session is no longer available")));
+            return Task::ready(Err(anyhow!(localization::localized_str!("debug session is no longer available"))));
         };
 
         let task = session.update(cx, |session, cx| {

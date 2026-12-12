@@ -242,12 +242,12 @@ impl RemoteEnvironment {
     fn parse_posix(output: &str) -> Result<Self> {
         let mut fields = output.splitn(5, '\0').skip(1);
 
-        let shell = parse_shell(fields.next().context("Missing remote shell")?, "sh");
-        let platform = parse_platform(fields.next().context("Missing remote platform")?)?;
-        let version = fields.next().context("Missing remote OS version")?;
+        let shell = parse_shell(fields.next().context(localization::localized_str!("Missing remote shell"))?, "sh");
+        let platform = parse_platform(fields.next().context(localization::localized_str!("Missing remote platform"))?)?;
+        let version = fields.next().context(localization::localized_str!("Missing remote OS version"))?;
         let status = fields
             .next()
-            .context("Missing remote OS version exit status")?;
+            .context(localization::localized_str!("Missing remote OS version exit status"))?;
         let os_version = if status == "0" {
             super::parse_os_version(platform.os, version)
         } else {
@@ -265,25 +265,31 @@ impl RemoteEnvironment {
     fn parse_windows(output: &str) -> Result<Self> {
         let mut fields = output.splitn(5, '\0').skip(1);
 
-        let shell = parse_shell(fields.next().context("Missing remote shell")?, "cmd.exe");
+        let shell = parse_shell(fields.next().context(localization::localized_str!("Missing remote shell"))?, "cmd.exe");
         let architecture = fields
             .next()
-            .context("Missing remote Windows architecture")?
+            .context(localization::localized_str!("Missing remote Windows architecture"))?
             .trim();
         let platform = RemotePlatform {
             os: RemoteOs::Windows,
             arch: match architecture {
                 "AMD64" => RemoteArch::X86_64,
                 "ARM64" => RemoteArch::Aarch64,
-                architecture => anyhow::bail!(
-                    "Prebuilt remote servers are not yet available for windows-{architecture}. See https://zed.dev/docs/remote-development"
-                ),
+                architecture => anyhow::bail!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", architecture);
+        localization::format_message(
+            "Prebuilt remote servers are not yet available for windows-{architecture}. See https://zed.dev/docs/remote-development",
+            &[
+                ("architecture", __zed_i18n_arg_0)
+            ],
+        )
+    }),
             },
         };
-        let version = fields.next().context("Missing remote OS version")?;
+        let version = fields.next().context(localization::localized_str!("Missing remote OS version"))?;
         let status = fields
             .next()
-            .context("Missing remote OS version exit status")?
+            .context(localization::localized_str!("Missing remote OS version exit status"))?
             .trim();
         let os_version = if status == "0" {
             super::parse_os_version(RemoteOs::Windows, version)
@@ -1799,7 +1805,7 @@ async fn probe_environment_posix(
 ) -> Result<RemoteEnvironment> {
     let output = command_output(stdin_command, Some(script.as_bytes()))
         .await
-        .context("determining remote environment")?;
+        .context(localization::localized_str!("determining remote environment"))?;
     match RemoteEnvironment::parse_posix(&output) {
         Ok(environment) => Ok(environment),
         Err(error) => {
@@ -1808,7 +1814,7 @@ async fn probe_environment_posix(
             );
             let output = command_output(argument_command(), None)
                 .await
-                .context("determining remote environment")?;
+                .context(localization::localized_str!("determining remote environment"))?;
             RemoteEnvironment::parse_posix(&output)
         }
     }

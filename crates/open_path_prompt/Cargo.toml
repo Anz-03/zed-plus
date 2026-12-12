@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 test-support = []
 
 [dependencies]
+localization.workspace = true
 file_icons.workspace = true
 futures.workspace = true
 fuzzy.workspace = true

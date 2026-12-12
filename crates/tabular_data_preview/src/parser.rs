@@ -136,7 +136,7 @@ impl TabularDataPreviewPane {
             let Some(buffer_snapshot) = buffer_snapshot else {
                 view.update(cx, |view, cx| {
                     view.is_parsing = false;
-                    view.parse_error = Some("Preview requires a single file".into());
+                    view.parse_error = Some(localization::localized_str!("Preview requires a single file").into());
                     cx.notify();
                 })?;
                 return Ok(());
@@ -192,10 +192,15 @@ fn from_json_lines(buffer_snapshot: &BufferSnapshot) -> anyhow::Result<TableLike
         }
         let record: IndexMap<String, &RawValue> =
             serde_json::from_str(line).with_context(|| {
-                format!(
-                    "Cannot preview JSONL line {}: expected a JSON object",
-                    line_index + 1
-                )
+                {
+        let __zed_i18n_arg_0 = format!("{}", line_index + 1);
+        localization::format_message(
+            "Cannot preview JSONL line {}: expected a JSON object",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    }
             })?;
         columns.extend(record.keys().cloned());
         records.push(record);

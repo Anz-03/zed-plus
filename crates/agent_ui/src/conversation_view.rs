@@ -1451,7 +1451,7 @@ impl ConversationView {
                         )
                     } else if recovering {
                         Task::ready(Err(anyhow!(
-                            "Reconnecting requires full history replay. Saved input has been kept."
+                            localization::localized_str!("Reconnecting requires full history replay. Saved input has been kept.")
                         )))
                     } else if connection.supports_resume_session() {
                         resumed_without_history = true;
@@ -2014,7 +2014,7 @@ impl ConversationView {
             ServerState::Loading { .. } => self
                 .loading_status
                 .clone()
-                .unwrap_or_else(|| "Loading…".into()),
+                .unwrap_or_else(|| localization::localized_str!("Loading…").into()),
             ServerState::LoadError { error, .. } => match error {
                 LoadError::Unsupported { .. } => {
                     format!("Upgrade {}", self.agent.agent_id()).into()
@@ -2175,13 +2175,13 @@ impl ConversationView {
             // redraws them.
             AcpThreadEvent::SubagentAssociationUpdated => {}
             AcpThreadEvent::ToolAuthorizationRequested(_) => {
-                self.notify_for_action("Waiting for tool confirmation", window, cx);
+                self.notify_for_action(localization::localized_str!("Waiting for tool confirmation"), window, cx);
             }
             AcpThreadEvent::ToolAuthorizationReceived(_) => {
                 self.dismiss_notification_if_resumed(true, cx);
             }
             AcpThreadEvent::ElicitationRequested(_) => {
-                self.notify_for_action("Waiting for input", window, cx);
+                self.notify_for_action(localization::localized_str!("Waiting for input"), window, cx);
             }
             AcpThreadEvent::ElicitationResponded(_) => {
                 self.dismiss_notification_if_resumed(true, cx);
@@ -2248,7 +2248,7 @@ impl ConversationView {
                     }
                     if !is_subagent {
                         self.notify_with_sound(
-                            "Agent stopped at the output token limit",
+                            localization::localized_str!("Agent stopped at the output token limit"),
                             window,
                             cx,
                         );
@@ -2266,7 +2266,7 @@ impl ConversationView {
                     }
                     if !is_subagent {
                         self.notify_with_sound(
-                            "Agent refused to respond to this request",
+                            localization::localized_str!("Agent refused to respond to this request"),
                             window,
                             cx,
                         );
@@ -2287,7 +2287,7 @@ impl ConversationView {
                                     .as_deref()
                                     .map(|error| anyhow::Error::new(error.clone()))
                                     .unwrap_or_else(|| {
-                                        anyhow!("Agent stopped because of an error")
+                                        anyhow!(localization::localized_str!("Agent stopped because of an error"))
                                     });
                                 ThreadError::from(error)
                             });
@@ -2297,7 +2297,7 @@ impl ConversationView {
                         });
                     }
                     if !is_subagent {
-                        self.notify_with_sound("Agent stopped because of an error", window, cx);
+                        self.notify_with_sound(localization::localized_str!("Agent stopped because of an error"), window, cx);
                     }
                     return;
                 }
@@ -2314,9 +2314,9 @@ impl ConversationView {
                     let used_tools = thread.read(cx).used_tools_since_last_user_message();
                     self.notify_with_sound(
                         if used_tools {
-                            "Finished running tools"
+                            localization::localized_str!("Finished running tools")
                         } else {
-                            "New message"
+                            localization::localized_str!("New message")
                         },
                         window,
                         cx,
@@ -2334,7 +2334,15 @@ impl ConversationView {
                 if !is_subagent {
                     let model_or_agent_name = self.current_model_name(cx);
                     let notification_message =
-                        format!("{} refused to respond to this request", model_or_agent_name);
+                        {
+        let __zed_i18n_arg_0 = format!("{}", model_or_agent_name);
+        localization::format_message(
+            "{} refused to respond to this request",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    };
                     self.notify_with_sound(&notification_message, window, cx);
                 }
             }
@@ -2353,13 +2361,13 @@ impl ConversationView {
                     });
                 }
                 if !is_subagent {
-                    self.notify_with_sound("Agent stopped due to an error", window, cx);
+                    self.notify_with_sound(localization::localized_str!("Agent stopped due to an error"), window, cx);
                 }
             }
             AcpThreadEvent::ConnectionLost => {
                 self.handle_load_error(
                     LoadError::Other(
-                        "Agent connection lost. Reconnect to restore the conversation.".into(),
+                        localization::localized_str!("Agent connection lost. Reconnect to restore the conversation.").into(),
                     ),
                     window,
                     cx,
@@ -2629,7 +2637,15 @@ impl ConversationView {
             pending_auth_method.take();
             *description = Some(cx.new(|cx| {
                 Markdown::new(
-                    format!("Sign-in did not complete: {message}").into(),
+                    {
+        let __zed_i18n_arg_0 = format!("{}", message);
+        localization::format_message(
+            "Sign-in did not complete: {message}",
+            &[
+                ("message", __zed_i18n_arg_0)
+            ],
+        )
+    }.into(),
                     None,
                     None,
                     cx,
@@ -2981,7 +2997,15 @@ impl ConversationView {
         if pending_auth_method.is_some() {
             return Callout::new()
                 .icon(IconName::Info)
-                .title(format!("Authenticating to {}…", agent_display_name))
+                .title({
+        let __zed_i18n_arg_0 = format!("{}", agent_display_name);
+        localization::format_message(
+            "Authenticating to {}…",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    })
                 .actions_slot(
                     Icon::new(IconName::ArrowCircle)
                         .size(IconSize::Small)
@@ -2994,7 +3018,15 @@ impl ConversationView {
 
         Callout::new()
             .icon(IconName::Info)
-            .title(format!("Authenticate to {}", agent_display_name))
+            .title({
+        let __zed_i18n_arg_0 = format!("{}", agent_display_name);
+        localization::format_message(
+            "Authenticate to {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    })
             .when(auth_methods.len() == 1, |this| {
                 this.actions_slot(auth_buttons())
             })
@@ -3004,7 +3036,7 @@ impl ConversationView {
                     .map(|this| {
                         if show_fallback_description {
                             this.child(
-                                Label::new("Choose one of the following authentication options:")
+                                Label::new(localization::localized_str!("Choose one of the following authentication options:"))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
@@ -3394,9 +3426,9 @@ impl ConversationView {
         div()
             .debug_selector(|| "copy-saved-agent-input".into())
             .child(
-                Button::new("copy-saved-agent-input", "Copy Saved Input")
+                Button::new("copy-saved-agent-input", localization::localized_str!("Copy Saved Input"))
                     .tooltip(Tooltip::text(
-                        "Copy the original content and receipt evidence as JSON",
+                        localization::localized_str!("Copy the original content and receipt evidence as JSON"),
                     ))
                     .on_click(cx.listener(|this, _, window, cx| {
                         match ThreadRecovery::to_json(
@@ -3409,7 +3441,15 @@ impl ConversationView {
                             }
                             Err(error) => this.handle_load_error(
                                 LoadError::Other(
-                                    format!("Failed to copy saved input: {error}").into(),
+                                    {
+        let __zed_i18n_arg_0 = format!("{}", error);
+        localization::format_message(
+            "Failed to copy saved input: {error}",
+            &[
+                ("error", __zed_i18n_arg_0)
+            ],
+        )
+    }.into(),
                                 ),
                                 window,
                                 cx,
@@ -3433,23 +3473,31 @@ impl ConversationView {
             } => {
                 return self.render_unsupported(path, current_version, minimum_version, window, cx);
             }
-            LoadError::FailedToInstall(msg) => ("Failed to Install", msg.to_string()),
+            LoadError::FailedToInstall(msg) => (localization::localized_str!("Failed to Install"), msg.to_string()),
             LoadError::Exited { status, stderr } => {
-                let mut message = format!("Server exited with status {status}");
+                let mut message = {
+        let __zed_i18n_arg_0 = format!("{}", status);
+        localization::format_message(
+            "Server exited with status {status}",
+            &[
+                ("status", __zed_i18n_arg_0)
+            ],
+        )
+    };
                 if let Some(stderr) = stderr {
                     message.push_str("\n");
                     message.push_str(stderr);
                 };
-                ("Failed to Launch", message)
+                (localization::localized_str!("Failed to Launch"), message)
             }
-            LoadError::Other(msg) => ("Failed to Launch", msg.to_string()),
+            LoadError::Other(msg) => (localization::localized_str!("Failed to Launch"), msg.to_string()),
         };
 
         let action_slot = h_flex()
             .gap_1()
             .child(
-                Button::new("retry-agent-launch", "Retry")
-                    .tooltip(Tooltip::text("Try to restart the agent"))
+                Button::new("retry-agent-launch", localization::localized_str!("Retry"))
+                    .tooltip(Tooltip::text(localization::localized_str!("Try to restart the agent")))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.retry_connection(window, cx);
                     })),
@@ -3475,17 +3523,39 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (heading_label, description_label) = (
-            format!("Upgrade {} to work with Zed", self.agent.agent_id()),
+            {
+        let __zed_i18n_arg_0 = format!("{}", self.agent.agent_id());
+        localization::format_message(
+            "Upgrade {} to work with Zed",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
             if version.is_empty() {
-                format!(
-                    "Currently using {}, which does not report a valid --version",
-                    path,
-                )
+                {
+        let __zed_i18n_arg_0 = format!("{}", path);
+        localization::format_message(
+            "Currently using {}, which does not report a valid --version",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    }
             } else {
-                format!(
-                    "Currently using {}, which is only version {} (need at least {minimum_version})",
-                    path, version
-                )
+                {
+        let __zed_i18n_arg_0 = format!("{}", path);
+        let __zed_i18n_arg_1 = format!("{}", version);
+        let __zed_i18n_arg_2 = format!("{}", minimum_version);
+        localization::format_message(
+            "Currently using {}, which is only version {} (need at least {minimum_version})",
+            &[
+                ("0", __zed_i18n_arg_0),
+                ("1", __zed_i18n_arg_1),
+                ("minimum_version", __zed_i18n_arg_2)
+            ],
+        )
+    }
             },
         );
 
@@ -3908,7 +3978,7 @@ impl ConversationView {
                 .and_then(|active| active.read(cx).model_selector.clone())
                 .and_then(|selector| selector.read(cx).active_model(cx))
                 .map(|model| model.name.clone())
-                .unwrap_or_else(|| SharedString::from("The model"))
+                .unwrap_or_else(|| SharedString::from(localization::localized_str!("The model")))
         } else {
             // ACP agent - use the agent name (e.g., "Claude Agent", "Gemini CLI")
             self.agent.agent_id().0
@@ -3918,7 +3988,7 @@ impl ConversationView {
     fn create_copy_button(&self, message: impl Into<String>) -> impl IntoElement {
         let message = message.into();
 
-        CopyButton::new("copy-error-message", message).tooltip_label("Copy Error Message")
+        CopyButton::new("copy-error-message", message).tooltip_label(localization::localized_str!("Copy Error Message"))
     }
 
     pub(crate) fn reauthenticate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4016,17 +4086,35 @@ fn native_available_skills(
 
 fn placeholder_text(agent_name: &str, has_commands: bool) -> String {
     if agent_name == agent::ZED_AGENT_ID.as_ref() {
-        format!(
+        {
+        let __zed_i18n_arg_0 = format!("{}", agent_name);
+        localization::format_message(
             "Message the {}, @ to include context, / for commands",
-            agent_name
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
         )
+    }
     } else if has_commands {
-        format!(
+        {
+        let __zed_i18n_arg_0 = format!("{}", agent_name);
+        localization::format_message(
             "Message {} — @ to include context, / for commands",
-            agent_name
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
         )
+    }
     } else {
-        format!("Message {} — @ to include context", agent_name)
+        {
+        let __zed_i18n_arg_0 = format!("{}", agent_name);
+        localization::format_message(
+            "Message {} — @ to include context",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    }
     }
 }
 
@@ -4085,7 +4173,7 @@ impl Render for ConversationView {
                 let label_text = self
                     .loading_status
                     .clone()
-                    .unwrap_or_else(|| "Loading…".into());
+                    .unwrap_or_else(|| localization::localized_str!("Loading…").into());
                 v_flex()
                     .flex_1()
                     .size_full()
@@ -4155,7 +4243,7 @@ impl Render for ConversationView {
                         .flex_wrap()
                         .when(unconfirmed, |this| this.child(
                             div().debug_selector(|| "saved-input-outcome-unknown".into())
-                                .child(Label::new("Some messages were not confirmed. The agent may already have acted on them. Zed has not sent them again.").size(LabelSize::Small))
+                                .child(Label::new(localization::localized_str!("Some messages were not confirmed. The agent may already have acted on them. Zed has not sent them again.")).size(LabelSize::Small))
                         ))
                         .child(self.copy_saved_input_button(cx))
                         .when(
@@ -4166,8 +4254,8 @@ impl Render for ConversationView {
                                     div()
                                         .debug_selector(|| "discard-saved-agent-submissions".into())
                                         .child(
-                                            Button::new("discard-saved-agent-submissions", "Discard Saved Submissions")
-                                                .tooltip(Tooltip::text("Discard local copies only; does not cancel agent work"))
+                                            Button::new("discard-saved-agent-submissions", localization::localized_str!("Discard Saved Submissions"))
+                                                .tooltip(Tooltip::text(localization::localized_str!("Discard local copies only; does not cancel agent work")))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.saved_submissions.clear();
                                                     if let Some(recovery) = &mut this.recovery {
@@ -4386,15 +4474,23 @@ impl AgentCodeSpanResolver {
 fn plan_summary_label(stats: &acp_thread::PlanStats<'_>, entry_count: usize) -> String {
     if stats.pending == 0 {
         if stats.cancelled == 0 {
-            "All Done"
+            localization::localized_str!("All Done")
         } else if stats.completed == 0 {
-            "Cancelled"
+            localization::localized_str!("Cancelled")
         } else {
-            "Finished"
+            localization::localized_str!("Finished")
         }
         .to_owned()
     } else if stats.completed == 0 {
-        format!("{entry_count} Tasks")
+        {
+        let __zed_i18n_arg_0 = format!("{}", entry_count);
+        localization::format_message(
+            "{entry_count} Tasks",
+            &[
+                ("entry_count", __zed_i18n_arg_0)
+            ],
+        )
+    }
     } else {
         format!("{}/{entry_count}", stats.completed)
     }
@@ -11182,7 +11278,7 @@ pub(crate) mod tests {
         }
 
         fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-            "Test".into()
+            localization::localized_str!("Test").into()
         }
     }
 

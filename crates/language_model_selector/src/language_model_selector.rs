@@ -280,14 +280,14 @@ impl GroupedModels {
         let mut entries = Vec::new();
 
         if !self.favorites.is_empty() {
-            entries.push(LanguageModelPickerEntry::Separator("Favorite".into()));
+            entries.push(LanguageModelPickerEntry::Separator(localization::localized_str!("Favorite").into()));
             for info in &self.favorites {
                 entries.push(LanguageModelPickerEntry::Model(info.clone()));
             }
         }
 
         if !self.recommended.is_empty() {
-            entries.push(LanguageModelPickerEntry::Separator("Recommended".into()));
+            entries.push(LanguageModelPickerEntry::Separator(localization::localized_str!("Recommended").into()));
             for info in &self.recommended {
                 entries.push(LanguageModelPickerEntry::Model(info.clone()));
             }
@@ -417,7 +417,7 @@ impl PickerDelegate for LanguageModelPickerDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Select a model…".into()
+        localization::localized_str!("Select a model…").into()
     }
 
     fn update_matches(
@@ -614,7 +614,7 @@ impl Render for LanguageModelSelector {
         let model_name = model
             .as_ref()
             .map(|model| model.name().0)
-            .unwrap_or_else(|| SharedString::from("Select a Model"));
+            .unwrap_or_else(|| SharedString::from(localization::localized_str!("Select a Model")));
 
         let provider_icon = model.as_ref().and_then(|model| {
             LanguageModelRegistry::read_global(cx)

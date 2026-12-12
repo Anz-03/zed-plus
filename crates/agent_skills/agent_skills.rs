@@ -55,9 +55,17 @@ impl SkillLoadWarning {
             Self::DescriptionTooLong {
                 actual_len,
                 max_len,
-            } => format!(
-                "Skill description is {actual_len} characters, exceeding the {max_len}-character limit. The skill was loaded, but long descriptions may consume more model-context tokens."
-            ),
+            } => {
+        let __zed_i18n_arg_0 = format!("{}", actual_len);
+        let __zed_i18n_arg_1 = format!("{}", max_len);
+        localization::format_message(
+            "Skill description is {actual_len} characters, exceeding the {max_len}-character limit. The skill was loaded, but long descriptions may consume more model-context tokens.",
+            &[
+                ("actual_len", __zed_i18n_arg_0),
+                ("max_len", __zed_i18n_arg_1)
+            ],
+        )
+    },
         }
     }
 
@@ -610,7 +618,7 @@ pub fn validate_description(description: &str) -> Result<(), &'static str> {
     }
     if description.chars().count() > MAX_SKILL_DESCRIPTION_LEN {
         return Err(formatcp!(
-            "Skill description must be at most {MAX_SKILL_DESCRIPTION_LEN} characters"
+            localization::localized_str!("Skill description must be at most {MAX_SKILL_DESCRIPTION_LEN} characters")
         ));
     }
     Ok(())
@@ -713,17 +721,30 @@ pub async fn load_skill_frontmatter(
         .await
         .map_err(|e| SkillLoadError {
             path: skill_file_path.clone(),
-            message: format!("Failed to read SKILL.md metadata: {}", e),
+            message: {
+        let __zed_i18n_arg_0 = format!("{}", e);
+        localization::format_message(
+            "Failed to read SKILL.md metadata: {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
         })?;
     if let Some(metadata) = metadata
         && metadata.len > MAX_SKILL_FILE_SIZE as u64
     {
         return Err(SkillLoadError {
             path: skill_file_path.clone(),
-            message: format!(
-                "SKILL.md file exceeds maximum size of {}KB",
-                MAX_SKILL_FILE_SIZE / 1024
-            ),
+            message: {
+        let __zed_i18n_arg_0 = format!("{}", MAX_SKILL_FILE_SIZE / 1024);
+        localization::format_message(
+            "SKILL.md file exceeds maximum size of {}KB",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
         });
     }
 
@@ -732,7 +753,15 @@ pub async fn load_skill_frontmatter(
         .await
         .map_err(|e| SkillLoadError {
             path: skill_file_path.clone(),
-            message: format!("Failed to read file: {}", e),
+            message: {
+        let __zed_i18n_arg_0 = format!("{}", e);
+        localization::format_message(
+            "Failed to read file: {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
         })?;
 
     parse_skill_frontmatter(&skill_file_path, &content, source).map_err(|e| SkillLoadError {
@@ -751,7 +780,15 @@ pub async fn read_skill_body(
 ) -> Result<String, SkillLoadError> {
     let content = fs.load(skill_file_path).await.map_err(|e| SkillLoadError {
         path: skill_file_path.to_path_buf(),
-        message: format!("Failed to read file: {}", e),
+        message: {
+        let __zed_i18n_arg_0 = format!("{}", e);
+        localization::format_message(
+            "Failed to read file: {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
     })?;
 
     read_skill_body_from_content(skill_file_path, &content)
@@ -914,10 +951,15 @@ pub async fn write_skill_to_disk(
         Ok(None) => {}
         Err(err) => {
             return Err(err).with_context(|| {
-                format!(
-                    "failed to check whether {} already exists",
-                    skill_dir.display()
-                )
+                {
+        let __zed_i18n_arg_0 = format!("{}", skill_dir.display());
+        localization::format_message(
+            "failed to check whether {} already exists",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    }
             });
         }
     }
@@ -926,28 +968,55 @@ pub async fn write_skill_to_disk(
 
     fs.create_dir(&skill_dir)
         .await
-        .with_context(|| format!("failed to create skill directory {}", skill_dir.display()))?;
+        .with_context(|| {
+        let __zed_i18n_arg_0 = format!("{}", skill_dir.display());
+        localization::format_message(
+            "failed to create skill directory {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    })?;
     let skill_file_path = skill_dir.join(SKILL_FILE_NAME);
     fs.write(&skill_file_path, content.as_bytes())
         .await
-        .with_context(|| format!("failed to write {}", skill_file_path.display()))?;
+        .with_context(|| {
+        let __zed_i18n_arg_0 = format!("{}", skill_file_path.display());
+        localization::format_message(
+            "failed to write {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    })?;
 
     Ok(skill_file_path)
 }
 
 pub fn existing_skill_path_error(name: &str, skill_dir: &Path, is_dir: bool) -> anyhow::Error {
     if is_dir {
-        anyhow!(
+        anyhow!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", skill_dir.display());
+        let __zed_i18n_arg_1 = format!("{}", name);
+        localization::format_message(
             "A skill named \"{name}\" already exists at {}. Pick a different name.",
-            skill_dir.display()
+            &[
+                ("name", __zed_i18n_arg_1),
+                ("0", __zed_i18n_arg_0)
+            ],
         )
+    })
     } else {
         // Without this check, creating the directory fails with a vague "File exists" error.
-        anyhow!(
-            "A file (not a skill directory) already exists at {}. \
-             Delete it or pick a different skill name.",
-            skill_dir.display()
+        anyhow!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", skill_dir.display());
+        localization::format_message(
+            "A file (not a skill directory) already exists at {}. Delete it or pick a different skill name.",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
         )
+    })
     }
 }
 
@@ -963,7 +1032,7 @@ pub fn format_skill_file(
         disable_model_invocation,
     };
     let frontmatter = serde_yaml_ng::to_string(&metadata)
-        .context("failed to serialize skill frontmatter as YAML")?;
+        .context(localization::localized_str!("failed to serialize skill frontmatter as YAML"))?;
 
     let mut content = String::with_capacity(frontmatter.len() + body.len() + 16);
     content.push_str("---\n");
@@ -1051,23 +1120,28 @@ pub fn encode_skill_share_link(skill_file_content: &str) -> String {
 /// produced by [`encode_skill_share_link`].
 pub fn decode_skill_share_link(link: &str) -> Result<String> {
     use base64::Engine as _;
-    let url = Url::parse(link).context("skill share link is not a valid URL")?;
+    let url = Url::parse(link).context(localization::localized_str!("skill share link is not a valid URL"))?;
     anyhow::ensure!(
         url.scheme() == SKILL_SHARE_LINK_SCHEME && url.host_str() == Some(SKILL_SHARE_LINK_HOST),
-        "not a skill share link"
+        localization::localized_str!("not a skill share link")
     );
     let data = url
         .query_pairs()
         .find_map(|(key, value)| (key == SKILL_SHARE_LINK_DATA_PARAM).then_some(value))
-        .context("skill share link is missing the `data` parameter")?;
+        .context(localization::localized_str!("skill share link is missing the `data` parameter"))?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(data.as_bytes())
-        .context("skill share link `data` is not valid base64")?;
-    anyhow::ensure!(
-        bytes.len() <= MAX_SKILL_FILE_SIZE,
-        "shared skill exceeds the maximum size of {MAX_SKILL_FILE_SIZE} bytes"
-    );
-    let content = String::from_utf8(bytes).context("skill share link `data` is not valid UTF-8")?;
+        .context(localization::localized_str!("skill share link `data` is not valid base64"))?;
+    anyhow::ensure!(bytes.len() <= MAX_SKILL_FILE_SIZE, "{}", {
+        let __zed_i18n_arg_0 = format!("{}", MAX_SKILL_FILE_SIZE);
+        localization::format_message(
+            "shared skill exceeds the maximum size of {MAX_SKILL_FILE_SIZE} bytes",
+            &[
+                ("MAX_SKILL_FILE_SIZE", __zed_i18n_arg_0)
+            ],
+        )
+    });
+    let content = String::from_utf8(bytes).context(localization::localized_str!("skill share link `data` is not valid UTF-8"))?;
     Ok(content)
 }
 

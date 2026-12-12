@@ -1634,7 +1634,7 @@ impl Buffer {
 
             anyhow::ensure!(
                 decode_byte_header(&bytes).1 != ByteContent::Binary,
-                "Binary files are not supported"
+                localization::localized_str!("Binary files are not supported")
             );
 
             let is_unicode = target_encoding == encoding_rs::UTF_8

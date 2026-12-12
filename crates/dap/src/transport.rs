@@ -760,7 +760,15 @@ impl StdioTransport {
             let timer = cx.background_executor().timer(deadline);
             read_tcp_proxy_startup(&mut stderr, &log_handlers, async move {
                 timer.await;
-                anyhow!("Timed out waiting for the TCP debug adapter proxy for {address}")
+                anyhow!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", address);
+        localization::format_message(
+            "Timed out waiting for the TCP debug adapter proxy for {address}",
+            &[
+                ("address", __zed_i18n_arg_0)
+            ],
+        )
+    })
             })
             .await?;
         }
@@ -786,13 +794,13 @@ async fn read_tcp_proxy_startup(
         loop {
             bytes.clear();
             if stderr.read_until(b'\n', &mut bytes).await? == 0 {
-                bail!("TCP debug adapter proxy exited before reporting startup");
+                bail!(localization::localized_str!("TCP debug adapter proxy exited before reporting startup"));
             }
             let line = String::from_utf8_lossy(&bytes);
             let line = line.trim_end_matches(['\r', '\n']);
             if let Some(status) = line.strip_prefix(proto::DAP_TCP_PROXY_STARTUP_PREFIX) {
                 if let Some(error) = serde_json::from_str::<Option<String>>(status)
-                    .context("Invalid TCP debug adapter proxy startup response")?
+                    .context(localization::localized_str!("Invalid TCP debug adapter proxy startup response"))?
                 {
                     bail!(error);
                 }
@@ -816,7 +824,17 @@ async fn read_tcp_proxy_startup(
             error
         } else {
             let stderr = stderr_tail.make_contiguous().join("\n");
-            anyhow!("{error:#}\nStartup stderr:\n{stderr}")
+            anyhow!("{}", {
+        let __zed_i18n_arg_0 = format!("{:#}", error);
+        let __zed_i18n_arg_1 = format!("{}", stderr);
+        localization::format_message(
+            "{error:#}\nStartup stderr:\n{stderr}",
+            &[
+                ("error", __zed_i18n_arg_0),
+                ("stderr", __zed_i18n_arg_1)
+            ],
+        )
+    })
         }
     })
 }

@@ -29,6 +29,7 @@ test-support = [
 ]
 
 [dependencies]
+localization.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 async-lock.workspace = true

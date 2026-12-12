@@ -126,7 +126,7 @@ fn suggest_for_buffer(
             show_suggestion(workspace, suggestion.extension_id, cx, |cx| {
                 let markdown = cx.new(|cx| {
                     Markdown::new(
-                        SharedString::new_static(suggestion.description),
+                        SharedString::new_static(localization::translate_static(suggestion.description)),
                         None,
                         None,
                         cx,
@@ -137,11 +137,11 @@ fn suggest_for_buffer(
                         .text_size(TextSize::Default.rems(cx))
                         .into_any_element()
                 })
-                .with_title(suggestion.title)
-                .more_info_message("Learn more")
+                .with_title(localization::translate_static(suggestion.title))
+                .more_info_message(localization::localized_str!("Learn more"))
                 .more_info_url(suggestion.docs_url)
-                .primary_message(suggestion.install_message)
-                .secondary_message("Don't show again")
+                .primary_message(localization::translate_static(suggestion.install_message))
+                .secondary_message(localization::localized_str!("Don't show again"))
             });
         }
         None => {
@@ -163,13 +163,21 @@ fn suggest_for_buffer(
             };
             show_suggestion(workspace, &extension_id, cx, |cx| {
                 MessageNotification::new(
-                    format!(
-                        "Do you want to install the recommended '{extension_id}' extension for '{file_name_or_extension}' files?"
-                    ),
+                    {
+        let __zed_i18n_arg_0 = format!("{}", extension_id);
+        let __zed_i18n_arg_1 = format!("{}", file_name_or_extension);
+        localization::format_message(
+            "Do you want to install the recommended '{extension_id}' extension for '{file_name_or_extension}' files?",
+            &[
+                ("extension_id", __zed_i18n_arg_0),
+                ("file_name_or_extension", __zed_i18n_arg_1)
+            ],
+        )
+    },
                     cx,
                 )
-                .primary_message("Yes, install extension")
-                .secondary_message("No, don't install it")
+                .primary_message(localization::localized_str!("Yes, install extension"))
+                .secondary_message(localization::localized_str!("No, don't install it"))
             });
         }
     }
@@ -234,7 +242,7 @@ fn show_suggestion(
                 .secondary_icon(IconName::Close)
                 .secondary_icon_color(Color::Error)
                 .secondary_on_click(move |_window, cx| dismiss_suggestion(&extension_id, cx))
-                .secondary_menu_entry("Disable Suggestions", |_window, cx| {
+                .secondary_menu_entry(localization::localized_str!("Disable Suggestions"), |_window, cx| {
                     disable_extension_suggestions(cx)
                 })
         })

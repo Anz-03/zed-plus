@@ -90,10 +90,17 @@ impl DiffPatch {
                 }
             }
             Err(error) => {
-                let preview = format!(
-                    "Diff preview unavailable: {error}\n\n{}",
-                    crate::ToolCallContent::patch_preview(source)
-                );
+                let preview = {
+        let __zed_i18n_arg_0 = format!("{}", crate::ToolCallContent::patch_preview(source));
+        let __zed_i18n_arg_1 = format!("{}", error);
+        localization::format_message(
+            "Diff preview unavailable: {error}\n\n{}",
+            &[
+                ("error", __zed_i18n_arg_1),
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    };
                 Self {
                     files,
                     fallback: Some(crate::ContentBlock::create_markdown(
@@ -285,24 +292,60 @@ fn diff_change_paths(change: &acp_v2::DiffChange) -> Option<(Option<&Path>, Opti
 
 pub fn diff_change_label(change: &acp_v2::DiffChange) -> String {
     match &change.operation {
-        acp_v2::DiffChangeOperation::Add(change) => format!("Added {}", change.path.0.display()),
+        acp_v2::DiffChangeOperation::Add(change) => {
+        let __zed_i18n_arg_0 = format!("{}", change.path.0.display());
+        localization::format_message(
+            "Added {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
         acp_v2::DiffChangeOperation::Delete(change) => {
-            format!("Deleted {}", change.path.0.display())
+            {
+        let __zed_i18n_arg_0 = format!("{}", change.path.0.display());
+        localization::format_message(
+            "Deleted {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    }
         }
         acp_v2::DiffChangeOperation::Modify(change) => {
-            format!("Modified {}", change.path.0.display())
+            {
+        let __zed_i18n_arg_0 = format!("{}", change.path.0.display());
+        localization::format_message(
+            "Modified {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    }
         }
-        acp_v2::DiffChangeOperation::Move(change) => format!(
+        acp_v2::DiffChangeOperation::Move(change) => {
+        let __zed_i18n_arg_0 = format!("{}", change.old_path.0.display());
+        let __zed_i18n_arg_1 = format!("{}", change.path.0.display());
+        localization::format_message(
             "Moved {} → {}",
-            change.old_path.0.display(),
-            change.path.0.display()
-        ),
-        acp_v2::DiffChangeOperation::Copy(change) => format!(
+            &[
+                ("0", __zed_i18n_arg_0),
+                ("1", __zed_i18n_arg_1)
+            ],
+        )
+    },
+        acp_v2::DiffChangeOperation::Copy(change) => {
+        let __zed_i18n_arg_0 = format!("{}", change.old_path.0.display());
+        let __zed_i18n_arg_1 = format!("{}", change.path.0.display());
+        localization::format_message(
             "Copied {} → {}",
-            change.old_path.0.display(),
-            change.path.0.display()
-        ),
-        _ => "Unsupported file operation".to_owned(),
+            &[
+                ("0", __zed_i18n_arg_0),
+                ("1", __zed_i18n_arg_1)
+            ],
+        )
+    },
+        _ => localization::localized_str!("Unsupported file operation").to_owned(),
     }
 }
 

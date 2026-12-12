@@ -62,7 +62,15 @@ fn remote_skills_load_error(error: anyhow::Error) -> SkillLoadError {
             agent_skills::AGENTS_DIR_NAME,
             agent_skills::SKILLS_DIR_NAME
         )),
-        message: format!("Failed to load global skills from the remote machine: {error:#}"),
+        message: {
+        let __zed_i18n_arg_0 = format!("{:#}", error);
+        localization::format_message(
+            "Failed to load global skills from the remote machine: {error:#}",
+            &[
+                ("error", __zed_i18n_arg_0)
+            ],
+        )
+    },
     }
 }
 

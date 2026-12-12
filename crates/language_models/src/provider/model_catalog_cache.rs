@@ -32,7 +32,15 @@ pub(crate) async fn fetch(
     futures::pin_mut!(fetch, timeout);
     futures::select_biased! {
         result = fetch => result,
-        _ = timeout => bail!("model catalog request to {url} timed out"),
+        _ = timeout => bail!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", url);
+        localization::format_message(
+            "model catalog request to {url} timed out",
+            &[
+                ("url", __zed_i18n_arg_0)
+            ],
+        )
+    }),
     }
 }
 
@@ -45,12 +53,27 @@ async fn fetch_resource(client: &dyn HttpClient, url: &str) -> Result<String> {
     let response = client
         .send(request.body(AsyncBody::empty())?)
         .await
-        .with_context(|| format!("requesting model catalog at {url}"))?;
+        .with_context(|| {
+        let __zed_i18n_arg_0 = format!("{}", url);
+        localization::format_message(
+            "requesting model catalog at {url}",
+            &[
+                ("url", __zed_i18n_arg_0)
+            ],
+        )
+    })?;
     if !response.status().is_success() {
-        bail!(
+        bail!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", response.status());
+        let __zed_i18n_arg_1 = format!("{}", url);
+        localization::format_message(
             "model catalog request to {url} returned {}",
-            response.status()
-        );
+            &[
+                ("url", __zed_i18n_arg_1),
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    });
     }
     let encoding = response
         .headers()
@@ -65,7 +88,15 @@ async fn fetch_resource(client: &dyn HttpClient, url: &str) -> Result<String> {
     } else if encoding.eq_ignore_ascii_case("identity") {
         read_catalog_response(response.into_body()).await
     } else {
-        bail!("unsupported model catalog content encoding: {encoding}");
+        bail!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", encoding);
+        localization::format_message(
+            "unsupported model catalog content encoding: {encoding}",
+            &[
+                ("encoding", __zed_i18n_arg_0)
+            ],
+        )
+    });
     }
 }
 
@@ -75,11 +106,16 @@ async fn read_catalog_response(reader: impl AsyncRead + Unpin) -> Result<String>
         .take(RESPONSE_LIMIT_BYTES + 1)
         .read_to_end(&mut body)
         .await?;
-    anyhow::ensure!(
-        body.len() as u64 <= RESPONSE_LIMIT_BYTES,
-        "model catalog response exceeds the {RESPONSE_LIMIT_BYTES}-byte limit"
-    );
-    String::from_utf8(body).context("model catalog response is not valid UTF-8")
+    anyhow::ensure!(body.len() as u64 <= RESPONSE_LIMIT_BYTES, "{}", {
+        let __zed_i18n_arg_0 = format!("{}", RESPONSE_LIMIT_BYTES);
+        localization::format_message(
+            "model catalog response exceeds the {RESPONSE_LIMIT_BYTES}-byte limit",
+            &[
+                ("RESPONSE_LIMIT_BYTES", __zed_i18n_arg_0)
+            ],
+        )
+    });
+    String::from_utf8(body).context(localization::localized_str!("model catalog response is not valid UTF-8"))
 }
 
 /// The catalog stored at `path`, and whether it is recent enough to use

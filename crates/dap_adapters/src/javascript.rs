@@ -71,10 +71,15 @@ impl JsDebugAdapter {
             return Ok(());
         }
 
-        delegate.output_to_console(format!(
+        delegate.output_to_console({
+        let __zed_i18n_arg_0 = format!("{}", Self::DWARF_DEBUGGING_PACKAGE_NAME);
+        localization::format_message(
             "Installing {} for WebAssembly debugging...",
-            Self::DWARF_DEBUGGING_PACKAGE_NAME
-        ));
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    });
         node_runtime
             .npm_install_packages(
                 &js_debug_directory,
@@ -561,10 +566,17 @@ impl DebugAdapter for JsDebugAdapter {
             if user_installed_path.is_none()
                 && let Err(error) = self.install_dwarf_debugging(delegate).await
             {
-                delegate.output_to_console(format!(
-                    "Failed to install {}: {error:#}",
-                    Self::DWARF_DEBUGGING_PACKAGE_NAME
-                ));
+                delegate.output_to_console({
+        let __zed_i18n_arg_0 = format!("{}", Self::DWARF_DEBUGGING_PACKAGE_NAME);
+        let __zed_i18n_arg_1 = format!("{:#}", error);
+        localization::format_message(
+            "Failed to install {}: {error:#}",
+            &[
+                ("0", __zed_i18n_arg_0),
+                ("error", __zed_i18n_arg_1)
+            ],
+        )
+    });
                 log::error!(
                     "failed to install {}: {error:#}",
                     Self::DWARF_DEBUGGING_PACKAGE_NAME

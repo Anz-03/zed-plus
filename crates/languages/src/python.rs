@@ -1432,7 +1432,7 @@ impl ToolchainLister for PythonToolchainProvider {
     }
     fn meta(&self) -> ToolchainMetadata {
         ToolchainMetadata {
-            term: SharedString::new_static("Virtual Environment"),
+            term: SharedString::new_static(localization::localized_str!("Virtual Environment")),
             manifest_name: ManifestName::from(SharedString::new_static("pyproject.toml")),
         }
     }

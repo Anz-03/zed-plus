@@ -704,9 +704,17 @@ impl GitPanel {
 
     pub(super) fn render_changes_mode_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label: SharedString = match (self.is_branch_mode(), self.branch_base.effective()) {
-            (true, Some(base_ref)) => format!("Since {base_ref}").into(),
-            (true, None) => "Branch Changes".into(),
-            (false, _) => "Uncommitted".into(),
+            (true, Some(base_ref)) => {
+        let __zed_i18n_arg_0 = format!("{}", base_ref);
+        localization::format_message(
+            "Since {base_ref}",
+            &[
+                ("base_ref", __zed_i18n_arg_0)
+            ],
+        )
+    }.into(),
+            (true, None) => localization::localized_str!("Branch Changes").into(),
+            (false, _) => localization::localized_str!("Uncommitted").into(),
         };
         let panel = cx.weak_entity();
 
@@ -720,7 +728,7 @@ impl GitPanel {
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
                     ),
-                Tooltip::text("Choose Which Changes to Show"),
+                Tooltip::text(localization::localized_str!("Choose Which Changes to Show")),
             )
             .menu(move |window, cx| Some(Self::changes_mode_menu(panel.clone(), window, cx)))
             .anchor(Anchor::TopLeft)
@@ -738,7 +746,7 @@ impl GitPanel {
             // The check goes at the end so "Uncommitted" lines up with the
             // submenu trigger, which has no check slot.
             menu.toggleable_entry(
-                "Uncommitted",
+                localization::localized_str!("Uncommitted"),
                 !is_branch_mode,
                 IconPosition::End,
                 Some(ShowUncommittedChanges.boxed_clone()),
@@ -753,7 +761,7 @@ impl GitPanel {
                     }
                 },
             )
-            .submenu("Compare Against Base", move |menu, window, cx| {
+            .submenu(localization::localized_str!("Compare Against Base"), move |menu, window, cx| {
                 Self::compare_against_base_submenu(menu, panel.clone(), window, cx)
             })
         })
@@ -827,17 +835,25 @@ impl GitPanel {
         let message: SharedString = if branch_list
             .is_some_and(|branch_list| branch_list.tree_diff_error().is_some())
         {
-            "Couldn't load branch changes".into()
+            localization::localized_str!("Couldn't load branch changes").into()
         } else if branch_list.is_some_and(|branch_list| branch_list.statuses_by_path().is_none())
             || self.branch_base.is_resolving()
         {
             // Only the first load for a base shows this, so refreshes after
             // every status change don't flicker.
-            "Loading branch changes…".into()
+            localization::localized_str!("Loading branch changes…").into()
         } else if let Some(base_ref) = self.branch_base.effective() {
-            format!("No changes since {base_ref}").into()
+            {
+        let __zed_i18n_arg_0 = format!("{}", base_ref);
+        localization::format_message(
+            "No changes since {base_ref}",
+            &[
+                ("base_ref", __zed_i18n_arg_0)
+            ],
+        )
+    }.into()
         } else {
-            "No default branch found. Pick a base branch.".into()
+            localization::localized_str!("No default branch found. Pick a base branch.").into()
         };
 
         h_flex()
@@ -861,7 +877,7 @@ impl GitPanel {
                 .context(self.focus_handle.clone())
                 .when(is_file_or_bulk, |context_menu| {
                     context_menu
-                        .action("Open Diff", menu::Confirm.boxed_clone())
+                        .action(localization::localized_str!("Open Diff"), menu::Confirm.boxed_clone())
                         .action(titles.view_file, ViewFile.boxed_clone())
                         .separator()
                 })

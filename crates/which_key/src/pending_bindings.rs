@@ -92,7 +92,15 @@ fn group_bindings(bindings: Vec<PendingBinding>) -> Vec<PendingBindingRow> {
             );
             result.push(PendingBindingRow {
                 keystrokes: Rc::from([first_keystroke]),
-                action_name: format!("+{longer_count} keybinds").into(),
+                action_name: {
+        let __zed_i18n_arg_0 = format!("{}", longer_count);
+        localization::format_message(
+            "+{longer_count} keybinds",
+            &[
+                ("longer_count", __zed_i18n_arg_0)
+            ],
+        )
+    }.into(),
                 is_group: true,
             });
         } else {
@@ -113,7 +121,9 @@ fn binding_row(binding: PendingBinding) -> PendingBindingRow {
 
 const MAX_KEY_COLUMN_WIDTH: Rems = rems(12.5);
 const MIN_KEY_COLUMN_WIDTH: Rems = rems(3.);
-const HEADER_LABEL: &str = "is waiting for more keys…";
+fn header_label() -> &'static str {
+    localization::localized_str!("is waiting for more keys…")
+}
 
 #[derive(IntoElement)]
 pub(crate) struct PendingBindings {
@@ -215,7 +225,7 @@ impl RenderOnce for PendingBindings {
             .bindings
             .iter()
             .map(|binding| binding.action_name.clone())
-            .chain([SharedString::from(HEADER_LABEL)])
+            .chain([SharedString::from(header_label())])
             .map(|text| Self::label_width(text, window, cx))
             .fold(px(0.), Pixels::max);
         // `px_2` on both sides, the `gap_2` between columns, and the panel's 1px borders.
@@ -290,7 +300,7 @@ impl RenderOnce for PendingBindings {
                             )),
                     )
                     .child(
-                        Label::new(HEADER_LABEL)
+                        Label::new(header_label())
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .single_line()

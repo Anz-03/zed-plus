@@ -21,6 +21,7 @@ path = "src/dap_adapters.rs"
 doctest = false
 
 [dependencies]
+localization.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 collections.workspace = true

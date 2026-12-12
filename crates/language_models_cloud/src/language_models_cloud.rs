@@ -97,7 +97,7 @@ impl LlmRequestError {
                     PROVIDER_NAME,
                     Some(StatusCode::UNAUTHORIZED),
                     None,
-                    "Zed rejected the credentials for this request.".to_string(),
+                    localization::localized_str!("Zed rejected the credentials for this request.").to_string(),
                     None,
                     ProviderErrorCategory::Authentication,
                 )
@@ -107,7 +107,7 @@ impl LlmRequestError {
                     PROVIDER_NAME,
                     None,
                     None,
-                    "Not signed in to Zed.".to_string(),
+                    localization::localized_str!("Not signed in to Zed.").to_string(),
                     None,
                     ProviderErrorCategory::Authentication,
                 )
@@ -145,7 +145,7 @@ fn payment_required_error(status: StatusCode) -> LanguageModelCompletionError {
         PROVIDER_NAME,
         Some(status),
         None,
-        "payment required to use this language model; please upgrade your account".to_string(),
+        localization::localized_str!("payment required to use this language model; please upgrade your account").to_string(),
         None,
         ProviderErrorCategory::PaymentRequired,
     )

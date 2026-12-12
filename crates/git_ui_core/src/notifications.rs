@@ -43,9 +43,17 @@ fn is_non_fast_forward_error(error_message: &str) -> bool {
 
 fn git_error_toast_title(action: &str, message: &str) -> String {
     if action == "push" && is_non_fast_forward_error(message) {
-        "Push rejected: fetch and integrate remote changes before pushing again".to_string()
+        localization::localized_str!("Push rejected: fetch and integrate remote changes before pushing again").to_string()
     } else {
-        format!("git {action} failed")
+        {
+        let __zed_i18n_arg_0 = format!("{}", action);
+        localization::format_message(
+            "git {action} failed",
+            &[
+                ("action", __zed_i18n_arg_0)
+            ],
+        )
+    }
     }
 }
 
@@ -73,7 +81,7 @@ pub fn show_error_toast(
                             .size(IconSize::Small)
                             .color(Color::Error),
                     )
-                    .action("View Log", move |window, cx| {
+                    .action(localization::localized_str!("View Log"), move |window, cx| {
                         let message = message.clone();
                         let action = action.clone();
                         workspace_weak

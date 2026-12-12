@@ -288,7 +288,7 @@ pub trait AgentConnection {
         _cx: &mut App,
     ) -> Task<Result<()>> {
         Task::ready(Err(anyhow::anyhow!(
-            "Cancelling tool calls is not supported"
+            localization::localized_str!("Cancelling tool calls is not supported")
         )))
     }
 
@@ -301,7 +301,7 @@ pub trait AgentConnection {
         _cx: &mut App,
     ) -> Task<Result<()>> {
         Task::ready(Err(anyhow::anyhow!(
-            "Cancelling terminals is not supported"
+            localization::localized_str!("Cancelling terminals is not supported")
         )))
     }
 

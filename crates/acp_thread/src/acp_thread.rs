@@ -1585,7 +1585,7 @@ impl ToolCall {
             return tool_name
                 .filter(|name| !name.trim().is_empty())
                 .cloned()
-                .unwrap_or_else(|| "Tool call".into());
+                .unwrap_or_else(|| localization::localized_str!("Tool call").into());
         };
 
         if origin == ToolCallOrigin::AcpV2 || kind == &acp_v2::ToolKind::Execute {
@@ -2775,7 +2775,7 @@ impl ContentBlock {
                 } else {
                     RenderBlock::Unsupported {
                         markdown: Self::create_markdown(
-                            "Image content could not be displayed.".into(),
+                            localization::localized_str!("Image content could not be displayed.").into(),
                             language_registry,
                             cx,
                         ),
@@ -2797,9 +2797,9 @@ impl ContentBlock {
         cx: &mut App,
     ) -> RenderBlock {
         let description = match content {
-            acp_v2::ContentBlock::Audio(_) => "Audio content is not supported.",
-            acp_v2::ContentBlock::Other(_) => "Unknown content type is not supported.",
-            _ => "This content is not supported.",
+            acp_v2::ContentBlock::Audio(_) => localization::localized_str!("Audio content is not supported."),
+            acp_v2::ContentBlock::Other(_) => localization::localized_str!("Unknown content type is not supported."),
+            _ => localization::localized_str!("This content is not supported."),
         };
         RenderBlock::Unsupported {
             markdown: Self::create_markdown(description.into(), language_registry, cx),
@@ -3389,7 +3389,7 @@ impl ToolCallContent {
             PreparedToolCallContent::Other(source) => Self::Other {
                 source,
                 markdown: ContentBlock::create_markdown(
-                    "Unsupported tool call content.".into(),
+                    localization::localized_str!("Unsupported tool call content.").into(),
                     language_registry,
                     cx,
                 ),
@@ -3475,7 +3475,15 @@ impl ToolCallContent {
                 source.changes.iter().map(diff_change_label).join("\n"),
                 Self::patch_preview(source)
             ),
-            Self::SessionReference(reference) => format!("Session {}", reference.session_id),
+            Self::SessionReference(reference) => {
+        let __zed_i18n_arg_0 = format!("{}", reference.session_id);
+        localization::format_message(
+            "Session {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
             Self::Other { markdown, .. } => markdown.read(cx).source().to_string(),
         }
     }
@@ -6486,7 +6494,7 @@ impl AcpThread {
             acp_v1::ToolCall::new(acp_v1::ToolCallId::new(id.0.clone()), "Tool call not found")
                 .kind(acp_v1::ToolKind::Fetch)
                 .status(acp_v1::ToolCallStatus::Failed)
-                .content(vec!["Tool call not found".into()]),
+                .content(vec![localization::localized_str!("Tool call not found").into()]),
             Some(ToolCallStatus::Failed),
             languages,
             &self.terminals,
@@ -7581,7 +7589,7 @@ impl AcpThread {
     ) -> Submission {
         self.track_submission(id, None, cx, async move |_, _| {
             Err(anyhow!(
-                "The agent owns this session, so it does not accept prompts"
+                localization::localized_str!("The agent owns this session, so it does not accept prompts")
             ))
         })
     }
@@ -7936,10 +7944,10 @@ impl AcpThread {
     ) -> Task<Result<()>> {
         // The agent must only receive `tool_call/cancel` for a tool call that advertises it.
         let Some((_, call)) = self.tool_call(tool_call_id) else {
-            return Task::ready(Err(anyhow!("Unknown tool call")));
+            return Task::ready(Err(anyhow!(localization::localized_str!("Unknown tool call"))));
         };
         if !call.can_cancel() {
-            return Task::ready(Err(anyhow!("This tool call cannot be stopped")));
+            return Task::ready(Err(anyhow!(localization::localized_str!("This tool call cannot be stopped"))));
         }
         self.connection
             .cancel_tool_call(self.session_id(), tool_call_id, cx)
@@ -7957,7 +7965,7 @@ impl AcpThread {
             .get(terminal_id)
             .is_some_and(|terminal| terminal.read(cx).can_cancel())
         {
-            return Task::ready(Err(anyhow!("This terminal cannot be stopped")));
+            return Task::ready(Err(anyhow!(localization::localized_str!("This terminal cannot be stopped"))));
         }
         self.connection
             .cancel_terminal(self.session_id(), terminal_id, cx)

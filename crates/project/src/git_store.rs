@@ -381,7 +381,7 @@ fn decode_git_text(bytes: Vec<u8>) -> Result<String> {
     let text = decode_text(bytes)?.text;
     anyhow::ensure!(
         !is_binary_content(text.as_bytes()),
-        "Binary files are not supported"
+        localization::localized_str!("Binary files are not supported")
     );
     Ok(text)
 }
@@ -2409,10 +2409,10 @@ impl GitStore {
             .language()
             .is_none_or(|lang| lang.name() != "Rust")
         {
-            return Task::ready(Err(anyhow!("no permalink available")));
+            return Task::ready(Err(anyhow!(localization::localized_str!("no permalink available"))));
         }
         let GitStoreState::Local { fs, .. } = &self.state else {
-            return Task::ready(Err(anyhow!("no permalink available")));
+            return Task::ready(Err(anyhow!(localization::localized_str!("no permalink available"))));
         };
         let fs = fs.clone();
         let file_path = file.worktree.read(cx).absolutize(&file.path);
@@ -2420,7 +2420,7 @@ impl GitStore {
         cx.background_spawn(async move {
             get_permalink_in_rust_registry_src(fs.as_ref(), provider_registry, file_path, selection)
                 .await
-                .context("no permalink available")
+                .context(localization::localized_str!("no permalink available"))
         })
     }
 
@@ -2431,7 +2431,7 @@ impl GitStore {
     ) -> Task<Result<url::Url>> {
         let Some((repo, repo_path)) = self.repository_and_path_for_project_path(project_path, cx)
         else {
-            return Task::ready(Err(anyhow!("no permalink available")));
+            return Task::ready(Err(anyhow!(localization::localized_str!("no permalink available"))));
         };
         self.build_permalink(
             repo,

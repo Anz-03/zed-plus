@@ -17,6 +17,7 @@ default = []
 schemars = ["dep:schemars"]
 
 [dependencies]
+localization.workspace = true
 anyhow.workspace = true
 aws-sdk-bedrock.workspace = true
 aws-sdk-bedrockruntime.workspace = true

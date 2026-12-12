@@ -53,10 +53,10 @@ impl Render for TableView {
                                         h_flex()
                                             .gap_2()
                                             .child(SpinnerLabel::new())
-                                            .child("Loading…"),
+                                            .child(localization::localized_str!("Loading…")),
                                     )
                                 })
-                                .when(!is_loading, |div| div.child("No data to display")),
+                                .when(!is_loading, |div| div.child(localization::localized_str!("No data to display"))),
                         )
                         .into_any_element()
                 } else {

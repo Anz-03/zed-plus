@@ -360,7 +360,7 @@ impl ConfigOptionsView {
 
         let format = self.config_options.description_format();
         Some(ContextMenu::build(window, cx, |mut menu, _, cx| {
-            menu = menu.header("Agent Options");
+            menu = menu.header(localization::localized_str!("Agent Options"));
             for option in overflow {
                 let config_options = self.config_options.clone();
                 let agent_server = self.agent_server.clone();
@@ -439,8 +439,8 @@ impl ConfigOptionsView {
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted)
                     .selected_style(ButtonStyle::Tinted(ui::TintColor::Accent))
-                    .aria_label("Agent Options"),
-                Tooltip::text("Agent Options"),
+                    .aria_label(localization::localized_str!("Agent Options")),
+                Tooltip::text(localization::localized_str!("Agent Options")),
             )
             .anchor(gpui::Anchor::BottomRight)
             .offset(gpui::point(px(0.), px(-2.)))
@@ -565,13 +565,13 @@ impl Render for ConfigOptionSelector {
             let value = match &option.kind {
                 acp::SessionConfigKind::Select(select) => {
                     find_option_name(&select.options, &select.current_value)
-                        .unwrap_or_else(|| "Unknown".to_string())
+                        .unwrap_or_else(|| localization::localized_str!("Unknown").to_string())
                 }
                 acp::SessionConfigKind::Boolean(boolean) => {
                     format!(
                         "{}: {}",
                         option.name,
-                        if boolean.current_value { "On" } else { "Off" }
+                        if boolean.current_value { localization::localized_str!("On") } else { localization::localized_str!("Off") }
                     )
                 }
                 _ => return div().into_any_element(),
@@ -635,33 +635,33 @@ impl Render for ConfigOptionSelector {
                             acp::SessionConfigOptionCategory::Mode => {
                                 content = content
                                     .child(action_tooltip_container(
-                                        "Change Mode",
+                                        localization::localized_str!("Change Mode"),
                                         KeyBinding::for_action(&ToggleProfileSelector, cx),
                                     ))
                                     .child(action_tooltip_container(
-                                        "Cycle Through Modes",
+                                        localization::localized_str!("Cycle Through Modes"),
                                         KeyBinding::for_action(&CycleModeSelector, cx),
                                     ));
                             }
                             acp::SessionConfigOptionCategory::Model => {
                                 content = content
                                     .child(action_tooltip_container(
-                                        "Change Model",
+                                        localization::localized_str!("Change Model"),
                                         KeyBinding::for_action(&ToggleModelSelector, cx),
                                     ))
                                     .child(action_tooltip_container(
-                                        "Cycle Favorite Models",
+                                        localization::localized_str!("Cycle Favorite Models"),
                                         KeyBinding::for_action(&CycleFavoriteModels, cx),
                                     ));
                             }
                             acp::SessionConfigOptionCategory::ThoughtLevel => {
                                 content = content
                                     .child(action_tooltip_container(
-                                        "Change Thinking Effort",
+                                        localization::localized_str!("Change Thinking Effort"),
                                         KeyBinding::for_action(&ToggleThinkingEffortMenu, cx),
                                     ))
                                     .child(action_tooltip_container(
-                                        "Cycle Thinking Effort",
+                                        localization::localized_str!("Cycle Thinking Effort"),
                                         KeyBinding::for_action(&CycleThinkingEffort, cx),
                                     ));
                             }
@@ -708,12 +708,22 @@ impl Render for ConfigOptionSelector {
             }
             acp::SessionConfigKind::Boolean(boolean) => {
                 let (action, state) = if boolean.current_value {
-                    ("Disable", "On")
+                    (localization::localized_str!("Disable"), localization::localized_str!("On"))
                 } else {
-                    ("Enable", "Off")
+                    (localization::localized_str!("Enable"), localization::localized_str!("Off"))
                 };
                 let label = format!("{}: {state}", option.name);
-                let tooltip_label = format!("{action} {}", option.name);
+                let tooltip_label = {
+        let __zed_i18n_arg_0 = format!("{}", option.name);
+        let __zed_i18n_arg_1 = format!("{}", action);
+        localization::format_message(
+            "{action} {}",
+            &[
+                ("action", __zed_i18n_arg_1),
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    };
                 let option_description = option.description;
 
                 fast_mode_button(
@@ -923,7 +933,7 @@ impl PickerDelegate for ConfigOptionPickerDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Select an option…".into()
+        localization::localized_str!("Select an option…").into()
     }
 
     fn render_header(
@@ -1084,9 +1094,9 @@ impl PickerDelegate for ConfigOptionPickerDelegate {
                                 }))
                                 .end_slot_on_hover(div().pr_1p5().child({
                                     let (icon, color, tooltip) = if is_favorite {
-                                        (IconName::StarFilled, Color::Accent, "Unfavorite")
+                                        (IconName::StarFilled, Color::Accent, localization::localized_str!("Unfavorite"))
                                     } else {
-                                        (IconName::Star, Color::Default, "Favorite")
+                                        (IconName::Star, Color::Default, localization::localized_str!("Favorite"))
                                     };
 
                                     let config_id = self.config_id.clone();
@@ -1222,7 +1232,15 @@ fn set_config_option_and_default(
                 if let Some(workspace) = workspace.and_then(|workspace| workspace.upgrade()) {
                     workspace.update(cx, |workspace, cx| {
                         workspace.show_error(
-                            anyhow::anyhow!("Could not change agent option: {error:#}"),
+                            anyhow::anyhow!("{}", {
+        let __zed_i18n_arg_0 = format!("{:#}", error);
+        localization::format_message(
+            "Could not change agent option: {error:#}",
+            &[
+                ("error", __zed_i18n_arg_0)
+            ],
+        )
+    }),
                             cx,
                         );
                     });
@@ -1308,7 +1326,7 @@ fn options_to_picker_entries(
     }
 
     if !favorite_options.is_empty() {
-        entries.push(ConfigOptionPickerEntry::Separator("Favorites".into()));
+        entries.push(ConfigOptionPickerEntry::Separator(localization::localized_str!("Favorites").into()));
         for option in favorite_options {
             entries.push(ConfigOptionPickerEntry::Option(option));
         }
@@ -1318,7 +1336,7 @@ fn options_to_picker_entries(
         if let Some(option) = options.first()
             && option.group.is_none()
         {
-            entries.push(ConfigOptionPickerEntry::Separator("All Options".into()));
+            entries.push(ConfigOptionPickerEntry::Separator(localization::localized_str!("All Options").into()));
         }
     }
 

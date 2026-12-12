@@ -261,7 +261,7 @@ impl CapabilityCatalog {
     /// section for the disk cache without decoding the response again.
     pub fn parse_with_cache(catalog: &str) -> Result<(Self, String)> {
         let catalog = serde_json::from_str::<CatalogEnvelope>(catalog)
-            .context("parsing the model capability catalog")?;
+            .context(localization::localized_str!("parsing the model capability catalog"))?;
         let capabilities = Self::from_provider(&catalog.bedrock)?;
         Ok((capabilities, serde_json::to_string(&catalog)?))
     }
@@ -283,7 +283,7 @@ impl CapabilityCatalog {
         // An empty section is an error so that it never overwrites a usable cache.
         anyhow::ensure!(
             !models.is_empty(),
-            "the amazon-bedrock capability catalog contains no usable models"
+            localization::localized_str!("the amazon-bedrock capability catalog contains no usable models")
         );
         Ok(Self { models })
     }

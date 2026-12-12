@@ -565,13 +565,25 @@ async fn run_terminal_tool(
             cx.update(|cx| event_stream.authorize_sandbox(request.clone(), reason.to_string(), cx));
         if let Err(error) = approve.await {
             if want_unsandboxed {
-                return Ok(format!(
-                    "Command cancelled: user denied permission to run outside the sandbox ({error})."
-                ));
+                return Ok({
+        let __zed_i18n_arg_0 = format!("{}", error);
+        localization::format_message(
+            "Command cancelled: user denied permission to run outside the sandbox ({error}).",
+            &[
+                ("error", __zed_i18n_arg_0)
+            ],
+        )
+    });
             }
-            return Ok(format!(
-                "Command cancelled: user denied the requested sandbox permissions ({error})."
-            ));
+            return Ok({
+        let __zed_i18n_arg_0 = format!("{}", error);
+        localization::format_message(
+            "Command cancelled: user denied the requested sandbox permissions ({error}).",
+            &[
+                ("error", __zed_i18n_arg_0)
+            ],
+        )
+    });
         }
     }
 
@@ -702,10 +714,15 @@ async fn run_terminal_tool(
                         log::warn!(
                             "Failed to create a sandbox for an agent terminal command: {error:?}"
                         );
-                        return Err(format!(
-                            "Cannot create a sandbox for this command: {}",
-                            error.user_facing_message()
-                        ));
+                        return Err({
+        let __zed_i18n_arg_0 = format!("{}", error.user_facing_message());
+        localization::format_message(
+            "Cannot create a sandbox for this command: {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    });
                     }
                 }
             }

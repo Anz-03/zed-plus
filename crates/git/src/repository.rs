@@ -329,7 +329,7 @@ impl Worktree {
 
     pub fn directory_name(&self, name_anchor_path: Option<&Path>, path_style: PathStyle) -> String {
         if self.is_main {
-            return "main worktree".to_string();
+            return localization::localized_str!("main worktree").to_string();
         }
 
         let dir_name = path_style
@@ -1208,7 +1208,7 @@ impl RealGitRepository {
         let any_git_binary_path = system_git_binary_path
             .clone()
             .or(bundled_git_binary_path)
-            .context("no git binary found in PATH")?;
+            .context(localization::localized_str!("no git binary found in PATH"))?;
         log::info!(
             "opening git repository at {dotgit_path:?} using git binary {any_git_binary_path:?}"
         );

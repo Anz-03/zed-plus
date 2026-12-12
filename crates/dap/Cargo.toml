@@ -22,6 +22,7 @@ test-support = [
 ]
 
 [dependencies]
+localization.workspace = true
 anyhow.workspace = true
 async-compression.workspace = true
 async-pipe = { workspace = true, optional = true }

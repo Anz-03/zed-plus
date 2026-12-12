@@ -2137,7 +2137,12 @@ impl ContextMenu {
                             .w_full()
                             .justify_between()
                             .child(label_element)
-                            .debug_selector(|| format!("MENU_ITEM-{}", label))
+                            .debug_selector(|| {
+                                action
+                                    .as_ref()
+                                    .map(|action| format!("MENU_ITEM-ACTION-{}", action.name()))
+                                    .unwrap_or_else(|| format!("MENU_ITEM-INDEX-{ix}"))
+                            })
                             .children(action.as_ref().map(|action| {
                                 let binding = self
                                     .action_context
@@ -2614,7 +2619,7 @@ mod tests {
                     .custom_trigger(|_, _| {
                         div()
                             .debug_selector(|| "disabled-trigger".into())
-                            .child(Label::new("Unavailable").color(Color::Disabled))
+                            .child(Label::new(localization::localized_str!("Unavailable")).color(Color::Disabled))
                             .into_any_element()
                     }),
                 )
@@ -2702,7 +2707,7 @@ mod tests {
                 let changes = changes.clone();
                 let builds = builds.clone();
                 move |menu, _, _| {
-                    menu.submenu("Filters", move |menu, _, _| {
+                    menu.submenu(localization::localized_str!("Filters"), move |menu, _, _| {
                         builds.set(builds.get() + 1);
                         let count = changes.get();
                         menu.keep_open_on_confirm(true)
@@ -2719,7 +2724,7 @@ mod tests {
                                 |_, _| {
                                     div()
                                         .debug_selector(|| "custom-toggle".into())
-                                        .child("Custom")
+                                        .child(localization::localized_str!("Custom"))
                                         .into_any_element()
                                 },
                                 {
@@ -2808,7 +2813,7 @@ mod tests {
             ContextMenu::build(window, cx, {
                 let remaining = remaining.clone();
                 move |menu, _, _| {
-                    menu.submenu("Filters", move |menu, _, _| {
+                    menu.submenu(localization::localized_str!("Filters"), move |menu, _, _| {
                         let mut menu = menu.keep_open_on_confirm(true).header("Available filters");
                         for index in 0..remaining.get() {
                             let remaining = remaining.clone();
@@ -2816,7 +2821,7 @@ mod tests {
                                 remaining.set(remaining.get() - 1);
                             });
                         }
-                        menu.item(ContextMenuEntry::new("Unavailable").disabled(true))
+                        menu.item(ContextMenuEntry::new(localization::localized_str!("Unavailable")).disabled(true))
                     })
                 }
             })
@@ -2967,7 +2972,7 @@ mod tests {
             ContextMenu::build(window, cx, {
                 let count = count.clone();
                 move |menu, _, _| {
-                    menu.submenu("Options", move |menu, _, _| {
+                    menu.submenu(localization::localized_str!("Options"), move |menu, _, _| {
                         menu.item(
                             ContextMenuSubmenu::new(format!("Filters ({})", count.get()), {
                                 let count = count.clone();
@@ -3023,7 +3028,7 @@ mod tests {
     fn ordinary_submenu_confirmation_still_dismisses_parent(cx: &mut TestAppContext) {
         let (menu, mut visual) = submenu_test_window(cx, |window, cx| {
             ContextMenu::build_persistent(window, cx, |menu, _, _| {
-                menu.submenu("Commands", |menu, _, _| menu.entry("Run", None, |_, _| {}))
+                menu.submenu("Commands", |menu, _, _| menu.entry(localization::localized_str!("Run"), None, |_, _| {}))
             })
         });
         let dismissals = Rc::new(Cell::new(0));
@@ -3267,7 +3272,7 @@ mod tests {
 
         let window = cx.open_window(size(px(700.), px(400.)), move |window, cx| {
             let menu = ContextMenu::build(window, cx, move |menu, _, _| {
-                menu.submenu("Search", build_submenu)
+                menu.submenu(localization::localized_str!("Search"), build_submenu)
             });
             SubmenuTestView {
                 menu,
@@ -3511,7 +3516,7 @@ mod tests {
                 cx.open_window(Default::default(), |window, cx| {
                     let build_menu =
                         |menu: ContextMenu, _: &mut Window, _: &mut Context<ContextMenu>| {
-                            menu.header("Options")
+                            menu.header(localization::localized_str!("Options"))
                                 .entry("First", None, |_, _| {})
                                 .separator()
                                 .item(

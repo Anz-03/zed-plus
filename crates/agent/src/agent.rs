@@ -1282,7 +1282,15 @@ impl NativeAgent {
                     if let Err(error) = expand_project_skills_directories(&worktree, cx).await {
                         project_skills_results.push(vec![Err(SkillLoadError {
                             path: PathBuf::from(project_skills_relative_path()),
-                            message: format!("Failed to scan project skills: {}", error),
+                            message: {
+        let __zed_i18n_arg_0 = format!("{}", error);
+        localization::format_message(
+            "Failed to scan project skills: {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
                         })]);
                         continue;
                     }
@@ -1300,10 +1308,15 @@ impl NativeAgent {
                         if skill_file.size > MAX_SKILL_FILE_SIZE as u64 {
                             worktree_results.push(Err(SkillLoadError {
                                 path: skill_file.display_path.clone(),
-                                message: format!(
-                                    "SKILL.md file exceeds maximum size of {}KB",
-                                    MAX_SKILL_FILE_SIZE / 1024
-                                ),
+                                message: {
+        let __zed_i18n_arg_0 = format!("{}", MAX_SKILL_FILE_SIZE / 1024);
+        localization::format_message(
+            "SKILL.md file exceeds maximum size of {}KB",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
                             }));
                             continue;
                         }
@@ -1321,7 +1334,15 @@ impl NativeAgent {
                             Err(error) => {
                                 worktree_results.push(Err(SkillLoadError {
                                     path: skill_file.display_path.clone(),
-                                    message: format!("Failed to read file: {}", error),
+                                    message: {
+        let __zed_i18n_arg_0 = format!("{}", error);
+        localization::format_message(
+            "Failed to read file: {}",
+            &[
+                ("0", __zed_i18n_arg_0)
+            ],
+        )
+    },
                                 }));
                                 continue;
                             }
@@ -1722,7 +1743,7 @@ impl NativeAgent {
         let compact_command = acp_v2::AvailableCommand::Command(
             acp_v2::Command::new(
                 COMPACT_COMMAND_NAME,
-                "Summarize the conversation so far to free up context",
+                localization::localized_str!("Summarize the conversation so far to free up context"),
             )
             .meta(acp_thread::meta_with_command_category(
                 acp_thread::CommandCategory::Native,
@@ -3678,9 +3699,15 @@ impl NativeThreadEnvironment {
                 agent.models.model_from_id(&model_id).is_some()
             })?;
             if !available {
-                anyhow::bail!(
-                    "Model {model_id} is unavailable. Call list_agents_and_models to inspect available models."
-                );
+                anyhow::bail!("{}", {
+        let __zed_i18n_arg_0 = format!("{}", model_id);
+        localization::format_message(
+            "Model {model_id} is unavailable. Call list_agents_and_models to inspect available models.",
+            &[
+                ("model_id", __zed_i18n_arg_0)
+            ],
+        )
+    });
             }
             Some(subagent_model_id_to_selection(&model_id, cx))
         } else {
@@ -4017,7 +4044,7 @@ impl SubagentHandle for NativeSubagentHandle {
                     Ok(connection) => connection.send_and_wait_for_completion(
                         acp_thread.clone(), vec![message.into()], cx,
                     ),
-                    Err(_) => Task::ready(Err(anyhow!("Subagent connection is not native"))),
+                    Err(_) => Task::ready(Err(anyhow!(localization::localized_str!("Subagent connection is not native")))),
                 };
                 (task, token_limit_rx, subscription)
             });
@@ -4034,9 +4061,9 @@ impl SubagentHandle for NativeSubagentHandle {
                         // reported below comes after it.
                         task.await.log_err();
                         Err(anyhow!(
-                            "The agent is nearing the end of its context window and has been \
+                            localization::localized_str!("The agent is nearing the end of its context window and has been \
                              stopped. You can prompt the thread again to have the agent wrap up \
-                             or hand off its work."
+                             or hand off its work.")
                         ))
                     }
                 }
@@ -4048,13 +4075,13 @@ impl SubagentHandle for NativeSubagentHandle {
             let response_stop_reason = response.as_ref().ok().cloned();
             let result = match response {
                 Ok(reason) => match reason {
-                    acp_v2::StopReason::Cancelled => Err(anyhow!("User canceled")),
-                    acp_v2::StopReason::MaxTokens => Err(anyhow!("The agent reached the maximum number of tokens.")),
-                    acp_v2::StopReason::MaxTurnRequests => Err(anyhow!("The agent reached the maximum number of allowed requests between user turns. Try prompting again.")),
-                    acp_v2::StopReason::Refusal => Err(anyhow!("The agent refused to process that prompt. Try again.")),
+                    acp_v2::StopReason::Cancelled => Err(anyhow!(localization::localized_str!("User canceled"))),
+                    acp_v2::StopReason::MaxTokens => Err(anyhow!(localization::localized_str!("The agent reached the maximum number of tokens."))),
+                    acp_v2::StopReason::MaxTurnRequests => Err(anyhow!(localization::localized_str!("The agent reached the maximum number of allowed requests between user turns. Try prompting again."))),
+                    acp_v2::StopReason::Refusal => Err(anyhow!(localization::localized_str!("The agent refused to process that prompt. Try again."))),
                     acp_v2::StopReason::Error(reason) => Err(match reason.error {
                         Some(error) => anyhow::Error::new(*error),
-                        None => anyhow!("Native agent stopped with an error"),
+                        None => anyhow!(localization::localized_str!("Native agent stopped with an error")),
                     }),
                     acp_v2::StopReason::EndTurn => thread.read_with(cx, |thread, _cx| {
                         thread
@@ -4074,9 +4101,9 @@ impl SubagentHandle for NativeSubagentHandle {
                                     Some(content)
                                 }
                             })
-                            .context("No response from subagent")
+                            .context(localization::localized_str!("No response from subagent"))
                     }),
-                    _ => Err(anyhow!("Native subagent returned an unsupported stop reason")),
+                    _ => Err(anyhow!(localization::localized_str!("Native subagent returned an unsupported stop reason"))),
                 },
                 Err(error) => Err(error),
             };
@@ -4095,7 +4122,17 @@ impl SubagentHandle for NativeSubagentHandle {
                     if partial_output.is_empty() {
                         anyhow!("{error:#}")
                     } else {
-                        anyhow!("{error:#}\n\nPartial subagent output (last 3 messages, up to 4096 characters each):\n\n{partial_output}")
+                        anyhow!("{}", {
+        let __zed_i18n_arg_0 = format!("{:#}", error);
+        let __zed_i18n_arg_1 = format!("{}", partial_output);
+        localization::format_message(
+            "{error:#}\n\nPartial subagent output (last 3 messages, up to 4096 characters each):\n\n{partial_output}",
+            &[
+                ("error", __zed_i18n_arg_0),
+                ("partial_output", __zed_i18n_arg_1)
+            ],
+        )
+    })
                     }
                 })
             };
@@ -4116,7 +4153,7 @@ impl SubagentHandle for NativeSubagentHandle {
                 (result, _) => {
                     let mut error = acp_v2::Error::internal_error();
                     error.message = match result {
-                        Ok(_) => "The subagent stopped without a reason".to_string(),
+                        Ok(_) => localization::localized_str!("The subagent stopped without a reason").to_string(),
                         Err(error) => error.to_string(),
                     };
                     acp_v2::StopReason::Error(acp_v2::ErrorStopReason::new().error(error))

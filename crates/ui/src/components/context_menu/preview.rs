@@ -187,7 +187,7 @@ impl MenuPreview {
                 .entry("Last command", None, Self::handler(preview, |_| {})),
             Example::Persistent => Self::filter_entries(menu, preview, cx),
             Example::Submenu => menu
-                .submenu_with_icon("Filters", IconName::Filter, {
+                .submenu_with_icon(localization::localized_str!("Filters"), IconName::Filter, {
                     let preview = preview.clone();
                     move |menu, _, cx| Self::filter_entries(menu, &preview, cx)
                 })
@@ -266,7 +266,7 @@ impl MenuPreview {
                                     .w_full()
                                     .gap_3()
                                     .justify_between()
-                                    .child(Label::new("Filters").color(if disabled {
+                                    .child(Label::new(localization::localized_str!("Filters")).color(if disabled {
                                         Color::Disabled
                                     } else {
                                         Color::Default
@@ -287,10 +287,10 @@ impl MenuPreview {
                     })
                     .entry("After filters", None, Self::handler(preview, |_| {}))
             }
-            Example::Nested => menu.submenu("Filters", {
+            Example::Nested => menu.submenu(localization::localized_str!("Filters"), {
                 let preview = preview.clone();
                 move |menu, _, _| {
-                    menu.submenu("Status", {
+                    menu.submenu(localization::localized_str!("Status"), {
                         let preview = preview.clone();
                         move |menu, _, cx| Self::filter_entries(menu, &preview, cx)
                     })

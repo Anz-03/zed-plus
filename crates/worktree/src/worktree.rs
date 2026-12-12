@@ -7928,7 +7928,7 @@ pub async fn decode_file_text_to_rope(
     let (bom_encoding, byte_content) = decode_byte_header(&prefix);
     anyhow::ensure!(
         byte_content != ByteContent::Binary,
-        "Binary files are not supported"
+        localization::localized_str!("Binary files are not supported")
     );
 
     if bom_encoding.is_none()
