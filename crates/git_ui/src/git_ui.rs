@@ -52,6 +52,7 @@ mod git_panel_settings;
 pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
+pub(crate) mod graph_layout;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
@@ -1066,6 +1067,100 @@ pub(crate) fn render_remote_button(
             menu_handle,
         )),
     }
+}
+
+pub(crate) fn render_compact_remote_button(
+    id: impl Into<SharedString>,
+    branch: &Branch,
+    keybinding_target: Option<FocusHandle>,
+    in_progress_operation: Option<RemoteOperationKind>,
+) -> Option<impl IntoElement> {
+    use gpui::{Animation, AnimationExt as _};
+    use ui::Tooltip;
+
+    let id = id.into();
+    let kind = remote_button_kind(branch, true)?;
+    let (icon, count, tooltip_title, action): (IconName, Option<String>, &'static str, Box<dyn gpui::Action>) = match kind {
+        RemoteButtonKind::Fetch => (
+            IconName::ArrowCircle,
+            None,
+            localization::localized_str!("Fetch updates from remote"),
+            Box::new(git::Fetch),
+        ),
+        RemoteButtonKind::Push { ahead } => (
+            IconName::ArrowUp,
+            (ahead > 0).then(|| ahead.to_string()),
+            localization::localized_str!("Push committed changes to remote"),
+            Box::new(git::Push),
+        ),
+        RemoteButtonKind::Pull { ahead, behind } => {
+            let badge = if ahead > 0 {
+                format!("{behind}↑{ahead}")
+            } else {
+                behind.to_string()
+            };
+            (
+                IconName::ArrowDown,
+                Some(badge),
+                localization::localized_str!("Pull"),
+                Box::new(git::Pull),
+            )
+        }
+        RemoteButtonKind::Republish | RemoteButtonKind::Publish => (
+            IconName::ArrowUp,
+            None,
+            localization::localized_str!("Publish"),
+            Box::new(git::Push),
+        ),
+    };
+    let is_spinning = matches!(
+        (kind, in_progress_operation),
+        (RemoteButtonKind::Fetch, Some(RemoteOperationKind::Fetch))
+            | (RemoteButtonKind::Push { .. }, Some(RemoteOperationKind::Push))
+            | (RemoteButtonKind::Pull { .. }, Some(RemoteOperationKind::Pull))
+    );
+
+    let click_action = action.boxed_clone();
+
+    let btn = IconButton::new(format!("{id}-btn"), icon)
+        .icon_size(IconSize::XSmall)
+        .icon_color(Color::Muted)
+        .tooltip(move |_window, cx| {
+            if let Some(target) = keybinding_target.as_ref() {
+                Tooltip::for_action_in(tooltip_title, &*action, target, cx)
+            } else {
+                Tooltip::simple(tooltip_title, cx)
+            }
+        })
+        .on_click(move |_, window, cx| {
+            window.dispatch_action(click_action.boxed_clone(), cx);
+        });
+
+    let btn_element: AnyElement = if is_spinning {
+        btn.with_animation(
+            format!("{id}-spin"),
+            Animation::new(std::time::Duration::from_secs(1)).repeat(),
+            |icon_btn, _delta| icon_btn,
+        )
+        .into_any_element()
+    } else {
+        btn.into_any_element()
+    };
+
+    Some(
+        h_flex()
+            .id(id.clone())
+            .gap_0p5()
+            .items_center()
+            .child(btn_element)
+            .when_some(count, |this, count| {
+                this.child(
+                    Label::new(count)
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                )
+            }),
+    )
 }
 
 mod remote_button {

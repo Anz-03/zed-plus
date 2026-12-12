@@ -286,8 +286,9 @@ impl ThemeRegistry {
 
         let icon_theme_family = deserialize_icon_theme(&contents)?;
         let resolve_icon_path = |path: SharedString| {
+            let relative = path.as_ref().trim_start_matches("./");
             icons_root_dir
-                .join(path.as_ref())
+                .join(relative)
                 .to_string_lossy()
                 .to_string()
                 .into()

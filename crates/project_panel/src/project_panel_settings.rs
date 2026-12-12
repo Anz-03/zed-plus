@@ -37,6 +37,26 @@ pub struct ProjectPanelSettings {
     pub sort_order: ProjectPanelSortOrder,
     pub diagnostic_badges: bool,
     pub git_status_indicator: bool,
+    pub local_history: LocalHistorySettings,
+}
+
+#[derive(Copy, Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct LocalHistorySettings {
+    pub enabled: bool,
+    pub max_entries_per_file: usize,
+    pub max_age_days: u32,
+    pub max_file_size_bytes: u64,
+}
+
+impl Default for LocalHistorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries_per_file: 50,
+            max_age_days: 30,
+            max_file_size_bytes: 5 * 1024 * 1024,
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -145,6 +165,15 @@ impl Settings for ProjectPanelSettings {
             sort_order: project_panel.sort_order.unwrap(),
             diagnostic_badges: project_panel.diagnostic_badges.unwrap(),
             git_status_indicator: project_panel.git_status_indicator.unwrap(),
+            local_history: {
+                let lh = project_panel.local_history.unwrap_or_default();
+                LocalHistorySettings {
+                    enabled: lh.enabled.unwrap_or(true),
+                    max_entries_per_file: lh.max_entries_per_file.unwrap_or(50),
+                    max_age_days: lh.max_age_days.unwrap_or(30),
+                    max_file_size_bytes: lh.max_file_size_bytes.unwrap_or(5 * 1024 * 1024),
+                }
+            },
         }
     }
 }

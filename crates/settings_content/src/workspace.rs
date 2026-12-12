@@ -27,6 +27,10 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: contained
     pub bottom_dock_layout: Option<BottomDockLayout>,
+    /// Where to display the left dock panel buttons.
+    ///
+    /// Default: top
+    pub panel_buttons_location: Option<PanelButtonsLocation>,
     /// Direction to split horizontally.
     ///
     /// Default: "down"
@@ -372,6 +376,29 @@ pub enum BottomDockLayout {
     LeftAligned,
     /// Extends under the right dock while snapping to the left dock
     RightAligned,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelButtonsLocation {
+    /// Display left dock panel buttons in the top activity bar of the left dock.
+    #[default]
+    Top,
+    /// Display left dock panel buttons in the bottom status bar.
+    Bottom,
 }
 
 #[derive(
@@ -920,6 +947,29 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: false
     pub git_status_indicator: Option<bool>,
+    /// Settings for local file history snapshots shown in the project panel timeline.
+    pub local_history: Option<LocalHistorySettingsContent>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct LocalHistorySettingsContent {
+    /// Whether local file history tracking is enabled.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Maximum number of snapshots to retain per file.
+    ///
+    /// Default: 50
+    pub max_entries_per_file: Option<usize>,
+    /// Maximum age in days to retain snapshots.
+    ///
+    /// Default: 30
+    pub max_age_days: Option<u32>,
+    /// Maximum file size in bytes eligible for snapshots.
+    ///
+    /// Default: 5242880 (5 MiB)
+    pub max_file_size_bytes: Option<u64>,
 }
 
 /// Controls the width of the git diff hunk indicators in the gutter.

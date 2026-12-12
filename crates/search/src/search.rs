@@ -18,6 +18,7 @@ pub use search_status_button::SEARCH_ICON;
 use crate::project_search::ProjectSearchBar;
 
 pub mod buffer_search;
+pub mod filter_lines;
 pub mod project_search;
 pub(crate) mod search_bar;
 pub mod search_status_button;
@@ -26,6 +27,7 @@ pub mod text_finder;
 pub fn init(cx: &mut App) {
     menu::init();
     buffer_search::init(cx);
+    filter_lines::init(cx);
     project_search::init(cx);
     text_finder::init(cx);
 }
@@ -51,6 +53,8 @@ actions!(
         ReplaceAll,
         /// Replaces the next match.
         ReplaceNext,
+        /// Filters lines in the active file by keyword.
+        FilterLinesByKeyword,
     ]
 );
 

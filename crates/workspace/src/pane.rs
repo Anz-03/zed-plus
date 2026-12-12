@@ -1936,11 +1936,11 @@ impl Pane {
             });
         }
         if file_names.len() > 6 {
-            format!(
-                "{}\n.. and {} more",
-                file_names.iter().take(5).join("\n"),
-                file_names.len() - 5
-            )
+            let more_text = localization::format_message(
+                ".. and {} more",
+                &[("0", (file_names.len() - 5).to_string())],
+            );
+            format!("{}\n{}", file_names.iter().take(5).join("\n"), more_text)
         } else {
             file_names.into_iter().join("\n")
         }

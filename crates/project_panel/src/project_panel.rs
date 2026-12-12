@@ -1,4 +1,5 @@
 pub mod project_panel_settings;
+mod timeline;
 mod undo;
 mod utils;
 
@@ -170,6 +171,11 @@ pub struct ProjectPanel {
     update_visible_entries_task: UpdateVisibleEntriesTask,
     undo_manager: UndoManager,
     state: State,
+    timeline: Entity<timeline::TimelineView>,
+    timeline_height: Pixels,
+    timeline_dragging: bool,
+    timeline_drag_start_y: Pixels,
+    timeline_drag_start_height: Pixels,
 }
 
 struct UpdateVisibleEntriesTask {
@@ -745,6 +751,7 @@ impl ProjectPanel {
                 window,
                 |this, project, event, window, cx| match event {
                     project::Event::ActiveEntryChanged(Some(entry_id)) => {
+                        this.sync_timeline_to_entry_id(*entry_id, cx);
                         if ProjectPanelSettings::get_global(cx).auto_reveal_entries {
                             this.reveal_entry(project.clone(), *entry_id, true, window, cx)
                                 .ok();
@@ -932,6 +939,13 @@ impl ProjectPanel {
                     project.read(cx).is_via_collab(),
                     &cx,
                 ),
+                timeline: cx.new(|cx| {
+                    timeline::TimelineView::new(project.clone(), workspace.weak_handle(), true, cx)
+                }),
+                timeline_height: px(200.),
+                timeline_dragging: false,
+                timeline_drag_start_y: px(0.),
+                timeline_drag_start_height: px(200.),
             };
             this.update_visible_entries(None, false, false, window, cx);
 
@@ -7659,11 +7673,124 @@ fn item_width_estimate(depth: usize, item_text_chars: usize, is_symlink: bool) -
     item_width
 }
 
+impl ProjectPanel {
+    fn sync_timeline_to_entry_id(&self, entry_id: ProjectEntryId, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        let target = project
+            .worktree_for_entry(entry_id, cx)
+            .and_then(|worktree| {
+                let wt = worktree.read(cx);
+                let entry = wt.entry_for_id(entry_id)?;
+                if !entry.is_file() {
+                    return None;
+                }
+                let worktree_root = wt.abs_path().to_path_buf();
+                let rel_path = entry.path.as_unix_str().to_owned();
+                let abs_path = worktree_root.join(entry.path.as_std_path());
+                let file_name = entry
+                    .path
+                    .file_name()
+                    .map(|n| n.to_owned())
+                    .unwrap_or_else(|| rel_path.clone());
+                Some(timeline::TimelineTarget {
+                    worktree_root,
+                    rel_path,
+                    abs_path,
+                    file_name,
+                })
+            });
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.set_target(target, cx);
+        });
+    }
+
+    fn sync_timeline_to_selection(&self, cx: &mut Context<Self>) {
+        if let Some(selection) = &self.selection {
+            self.sync_timeline_to_entry_id(selection.entry_id, cx);
+        }
+    }
+
+    fn render_panel_header(&self, is_read_only: bool, cx: &mut Context<Self>) -> AnyElement {
+        let focus_handle = self.focus_handle.clone();
+        h_flex()
+            .id("project-panel-header")
+            .h(px(28.))
+            .w_full()
+            .px_2()
+            .flex_none()
+            .justify_between()
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
+            .bg(cx.theme().colors().panel_background)
+            .child(
+                Label::new(localization::localized_str!("Explorer"))
+                    .size(LabelSize::Small)
+                    .weight(FontWeight::MEDIUM),
+            )
+            .child(
+                h_flex()
+                    .gap_0p5()
+                    .opacity(0.)
+                    .group_hover("project-panel", |s| s.opacity(1.))
+                    .when(!is_read_only, |this| {
+                        this.child(
+                            IconButton::new("explorer-new-file", IconName::Plus)
+                                .icon_size(IconSize::XSmall)
+                                .icon_color(Color::Muted)
+                                .tooltip(Tooltip::text(localization::localized_str!("New File")))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_file(&NewFile, window, cx);
+                                })),
+                        )
+                        .child(
+                            IconButton::new("explorer-new-folder", IconName::Folder)
+                                .icon_size(IconSize::XSmall)
+                                .icon_color(Color::Muted)
+                                .tooltip(Tooltip::text(localization::localized_str!("New Folder")))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_directory(&NewDirectory, window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        IconButton::new("explorer-collapse-all", IconName::ListCollapse)
+                            .icon_size(IconSize::XSmall)
+                            .icon_color(Color::Muted)
+                            .tooltip(Tooltip::text(localization::localized_str!("Collapse All")))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.collapse_all_entries(&CollapseAllEntries, window, cx);
+                            })),
+                    )
+                    .child(
+                        IconButton::new("explorer-reveal-active", IconName::Crosshair)
+                            .icon_size(IconSize::XSmall)
+                            .icon_color(Color::Muted)
+                            .tooltip(Tooltip::text(localization::localized_str!("Reveal in Project Panel")))
+                            .on_click({
+                                let focus_handle = focus_handle;
+                                cx.listener(move |this, _, window, cx| {
+                                    let project = this.project.clone();
+                                    if let Some(entry_id) =
+                                        project.read(cx).active_entry()
+                                    {
+                                        this.reveal_entry(project, entry_id, false, window, cx)
+                                            .ok();
+                                    }
+                                    window.focus(&focus_handle, cx);
+                                })
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for ProjectPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.clear_drag_state(cx);
         }
+        self.sync_timeline_to_selection(cx);
 
         let has_worktree = !self.state.visible_entries.is_empty();
         let project = self.project.read(cx);
@@ -7691,6 +7818,7 @@ impl Render for ProjectPanel {
         // version that understands these messages.
         let is_collab = project.is_via_collab();
         let is_local = project.is_local();
+        let is_read_only = project.is_read_only(cx);
 
         if has_worktree {
             let item_count = self
@@ -7767,9 +7895,12 @@ impl Render for ProjectPanel {
                     }
                 }));
             }
-            h_flex()
-                .id("project-panel")
-                .group("project-panel")
+            let timeline_expanded = self.timeline.read(cx).is_expanded();
+            let timeline_height = self.timeline_height;
+            let max_timeline_height = (window.viewport_size().height * 0.6).max(px(160.));
+
+            let file_tree = h_flex()
+                .id("project-panel-tree")
                 .when(panel_settings.drag_and_drop, |this| {
                     this.on_drag_move(cx.listener(handle_drag_move::<ExternalPaths>))
                         .on_drag_move(cx.listener(handle_drag_move::<DraggedSelection>))
@@ -8278,7 +8409,72 @@ impl Render for ProjectPanel {
                             .child(context_menu.menu.clone()),
                     )
                     .with_priority(3)
+                }));
+
+            v_flex()
+                .id("project-panel")
+                .group("project-panel")
+                .size_full()
+                .bg(cx.theme().colors().panel_background)
+                .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if this.timeline_dragging {
+                        let delta_y = this.timeline_drag_start_y - event.position.y;
+                        let new_height = (this.timeline_drag_start_height + delta_y)
+                            .clamp(px(120.), max_timeline_height);
+                        if new_height != this.timeline_height {
+                            this.timeline_height = new_height;
+                            cx.notify();
+                        }
+                    }
                 }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        if this.timeline_dragging {
+                            this.timeline_dragging = false;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(self.render_panel_header(is_read_only, cx))
+                .child(div().flex_1().min_h_0().relative().child(file_tree))
+                .when(timeline_expanded, |this| {
+                    this.child(
+                        div()
+                            .id("timeline-splitter")
+                            .h(px(4.))
+                            .w_full()
+                            .flex_none()
+                            .cursor_ns_resize()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                    this.timeline_dragging = true;
+                                    this.timeline_drag_start_y = event.position.y;
+                                    this.timeline_drag_start_height = this.timeline_height;
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .h(px(2.))
+                                    .rounded_full()
+                                    .bg(cx.theme().colors().border_variant),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .when(timeline_expanded, |d| d.h(timeline_height))
+                        .child(self.timeline.clone()),
+                )
+                .into_any_element()
         } else {
             let focus_handle = self.focus_handle(cx);
             let workspace = self.workspace.clone();
@@ -8338,6 +8534,7 @@ impl Render for ProjectPanel {
                         ))
                     })
                 })
+                .into_any_element()
         }
     }
 }

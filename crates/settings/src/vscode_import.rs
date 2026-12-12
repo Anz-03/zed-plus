@@ -868,6 +868,7 @@ impl VsCodeSettings {
             hide_root: None,
             indent_guides: None,
             indent_size: None,
+            local_history: None,
             scrollbar: self.read_bool("workbench.list.horizontalScrolling").map(
                 |horizontal_scrolling| ProjectPanelScrollbarSettingsContent {
                     show: None,
@@ -1053,6 +1054,7 @@ impl VsCodeSettings {
     fn workspace_settings_content(&self) -> WorkspaceSettingsContent {
         WorkspaceSettingsContent {
             active_pane_modifiers: self.active_pane_modifiers(),
+            panel_buttons_location: None,
             accessible_mode: None,
             text_rendering_mode: None,
             use_display_p3: None,

@@ -120,7 +120,7 @@ const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 const RECENT_COMMIT_COUNT: usize = 3;
 // TODO: We should revise this part. It seems the indentation width is not aligned with the one in project panel
 const TREE_INDENT: f32 = 16.0;
-const MAX_HISTORY_TAG_CHIPS: usize = 3;
+const MAX_HISTORY_TAG_CHIPS: usize = 2;
 // Horizontal offset that aligns the tree indent guides with the row icon column.
 const INDENT_GUIDE_LEFT_OFFSET: gpui::Pixels = gpui::px(19.);
 
@@ -1428,6 +1428,7 @@ pub struct GitPanel {
     repository_list_scroll_handle: ScrollHandle,
     repository_entry_scroll_handles: HashMap<RepositoryId, UniformListScrollHandle>,
     repository_commit_histories: HashMap<RepositoryId, CommitHistory>,
+    repository_graph_layouts: HashMap<RepositoryId, Arc<crate::graph_layout::GraphData>>,
     repository_commit_history_scroll_handles: HashMap<RepositoryId, UniformListScrollHandle>,
     _repository_history_subscriptions: HashMap<RepositoryId, Vec<Subscription>>,
     multi_repository_selection: Option<MultiRepositorySelection>,
@@ -2001,6 +2002,7 @@ impl GitPanel {
                 repository_list_scroll_handle: ScrollHandle::new(),
                 repository_entry_scroll_handles,
                 repository_commit_histories: HashMap::default(),
+                repository_graph_layouts: HashMap::default(),
                 repository_commit_history_scroll_handles,
                 _repository_history_subscriptions: HashMap::default(),
                 multi_repository_selection: None,
@@ -6473,8 +6475,8 @@ impl GitPanel {
             }
             if let Some(repository) = new_active_repository.as_ref() {
                 let repo_count = self.project.read(cx).repositories(cx).len();
-                let repo_state = repository.read(cx);
-                if repo_count <= 1 || Self::repository_should_auto_expand(repo_state) {
+                if repo_count <= 1 {
+                    let repo_state = repository.read(cx);
                     self.expanded_repositories
                         .insert(Self::repository_key(repo_state));
                 }
@@ -7655,14 +7657,41 @@ impl GitPanel {
         id: impl Into<ElementId>,
         keybinding_target: Option<FocusHandle>,
         disabled: bool,
+        primary_enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let menu_open = self.commit_menu_handle.is_deployed();
+        let chevron_icon = if menu_open {
+            IconName::ChevronUp
+        } else {
+            IconName::ChevronDown
+        };
+        let (icon_color, divider_color) = if primary_enabled {
+            (
+                Color::Custom(cx.theme().colors().background),
+                cx.theme().colors().background.opacity(0.25),
+            )
+        } else {
+            (Color::Disabled, cx.theme().colors().border_variant)
+        };
 
         PopoverMenu::new(id.into())
             .trigger(
-                crate::render_split_button_chevron_trigger("commit-split-button-right", menu_open)
-                    .disabled(disabled),
+                ButtonLike::new_rounded_right("commit-split-button-right")
+                    .style(ButtonStyle::Transparent)
+                    .size(ButtonSize::Compact)
+                    .height(rems_from_px(28.0_f32).into())
+                    .disabled(disabled)
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .px_1()
+                            .border_l_1()
+                            .border_color(divider_color)
+                            .child(Icon::new(chevron_icon).size(IconSize::XSmall).color(icon_color)),
+                    ),
             )
             .with_handle(self.commit_menu_handle.clone())
             .menu({
@@ -8125,6 +8154,8 @@ impl GitPanel {
                     window.dispatch_action(git::ToggleCommitEditor.boxed_clone(), cx)
                 }))
         };
+        let generate_commit_message_button = self.render_generate_commit_message_button(true, cx);
+        let editor_focused = self.commit_editor.focus_handle(cx).is_focused(window);
 
         let footer = v_flex()
             .when(self.commit_editor_layout.is_expanded(), |this| {
@@ -8137,6 +8168,11 @@ impl GitPanel {
                     head_commit,
                     Some(git_panel),
                 ))
+            })
+            .when(!show_repository_footer, |this| {
+                this.children(
+                    self.render_target_repo_pill(Some(toggle_commit_editor_button.into_any_element()), cx),
+                )
             })
             .when(title_exceeds_limit, |this| {
                 this.child(
@@ -8167,29 +8203,41 @@ impl GitPanel {
                 )
             })
             .child(
-                panel_editor_container(window, cx)
+                v_flex()
                     .id("commit-editor-container")
                     .w_full()
+                    .px_2()
+                    .pb_2()
+                    .pt_1()
+                    .gap_1p5()
                     .when(self.commit_editor_layout.is_expanded(), |this| {
                         this.flex_1().min_h_0()
                     })
-                    .border_t_1()
-                    .border_color(if title_exceeds_limit {
-                        cx.theme().status().warning_border
-                    } else {
-                        cx.theme().colors().border
-                    })
                     .when(!collapsed, |this| {
-                        this.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            window.focus(&this.commit_editor.focus_handle(cx), cx);
-                        }))
-                        .child(
+                        this.child(
                             h_flex()
-                                .size_full()
+                                .id("commit-editor-input-box")
+                                .w_full()
+                                .when(self.commit_editor_layout.is_expanded(), |this| {
+                                    this.flex_1().min_h_0()
+                                })
+                                .bg(cx.theme().colors().editor_background)
+                                .border_1()
+                                .border_color(if title_exceeds_limit {
+                                    cx.theme().status().warning_border
+                                } else if editor_focused {
+                                    cx.theme().colors().border_focused
+                                } else {
+                                    cx.theme().colors().border_variant
+                                })
+                                .rounded_sm()
+                                .px_2()
+                                .py_1p5()
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    window.focus(&this.commit_editor.focus_handle(cx), cx);
+                                }))
                                 .child(
                                     div()
-                                        .pt_2()
-                                        .px_2()
                                         .h_full()
                                         .flex_grow_1()
                                         .cursor_text()
@@ -8207,32 +8255,176 @@ impl GitPanel {
                                 .child(vertical_buttons),
                         )
                     })
+                    .when(
+                        show_repository_footer
+                            || generate_commit_message_button.is_some()
+                            || enable_coauthors.is_some(),
+                        |this| {
+                            this.child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .when(editor_is_long, |el| {
+                                        el.pt_1()
+                                            .border_t_1()
+                                            .border_color(cx.theme().colors().border_variant)
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .gap_0p5()
+                                            .when(show_repository_footer, |el| {
+                                                let (icon, label) = if collapsed {
+                                                    (
+                                                        IconName::ChevronUp,
+                                                        localization::localized_str!("Show Commit Editor"),
+                                                    )
+                                                } else {
+                                                    (
+                                                        IconName::ChevronDown,
+                                                        localization::localized_str!("Hide Commit Editor"),
+                                                    )
+                                                };
+                                                let focus_handle = self.focus_handle.clone();
+                                                el.child(
+                                                    IconButton::new("toggle-commit-editor-single", icon)
+                                                        .icon_size(IconSize::Small)
+                                                        .tooltip(move |_window, cx| {
+                                                            Tooltip::for_action_in(
+                                                                label,
+                                                                &git::ToggleCommitEditor,
+                                                                &focus_handle,
+                                                                cx,
+                                                            )
+                                                        })
+                                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                                            window.dispatch_action(
+                                                                git::ToggleCommitEditor.boxed_clone(),
+                                                                cx,
+                                                            )
+                                                        })),
+                                                )
+                                            })
+                                            .children(generate_commit_message_button),
+                                    )
+                                    .child(h_flex().gap_0p5().children(enable_coauthors)),
+                            )
+                        },
+                    )
                     .child(
-                        h_flex()
+                        div()
                             .id("commit-footer")
                             .w_full()
-                            .p_1p5()
-                            .border_t_1()
-                            .when(editor_is_long, |el| {
-                                el.border_color(cx.theme().colors().border_variant)
-                            })
-                            .justify_between()
-                            .child(
-                                h_flex()
-                                    .gap_0p5()
-                                    .child(toggle_commit_editor_button)
-                                    .children(self.render_generate_commit_message_button(true, cx)),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_0p5()
-                                    .children(enable_coauthors)
-                                    .child(self.render_commit_button(cx)),
-                            ),
+                            .child(self.render_commit_button(cx)),
                     ),
             );
 
         Some(footer)
+    }
+
+    fn render_target_repo_pill(
+        &self,
+        trailing_button: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let active_repository = self.active_repository.as_ref()?;
+        let repo_state = active_repository.read(cx);
+        let repo_name = SharedString::from(
+            repo_state
+                .display_name()
+                .trim_end_matches('/')
+                .to_owned(),
+        );
+        let branch_name = repo_state
+            .branch
+            .as_ref()
+            .map(|b| SharedString::from(b.name().to_owned()))
+            .or_else(|| {
+                repo_state.head_commit.as_ref().map(|commit| {
+                    let short_sha = commit.sha.chars().take(8).collect::<String>();
+                    SharedString::from(format!("detached at {short_sha}"))
+                })
+            })
+            .unwrap_or_else(|| SharedString::from("No branch"));
+        let repositories = self.sorted_repositories(cx);
+        let git_panel = cx.weak_entity();
+
+        let pill = PopoverMenu::new("target-repo-pill-menu")
+            .menu(move |window, cx| {
+                let repositories = repositories.clone();
+                let git_panel = git_panel.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _window, cx| {
+                    for repo in &repositories {
+                        let repo_ref = repo.read(cx);
+                        let name = repo_ref.display_name().trim_end_matches('/').to_owned();
+                        let branch = repo_ref
+                            .branch
+                            .as_ref()
+                            .map(|b| b.name().to_owned())
+                            .unwrap_or_default();
+                        let label = if branch.is_empty() {
+                            name
+                        } else {
+                            format!("{name} · {branch}")
+                        };
+                        let repo_entity = repo.clone();
+                        let git_panel = git_panel.clone();
+                        menu = menu.entry(label, None, move |_window, cx| {
+                            repo_entity.update(cx, |repo, cx| {
+                                repo.set_as_active_repository(cx);
+                            });
+                            git_panel
+                                .update(cx, |panel, cx| {
+                                    panel.expanded_repositories.insert(
+                                        GitPanel::repository_key(repo_entity.read(cx)),
+                                    );
+                                    cx.notify();
+                                })
+                                .ok();
+                        });
+                    }
+                    menu
+                }))
+            })
+            .trigger(
+                ButtonLike::new("target-repo-pill")
+                    .style(ButtonStyle::Subtle)
+                    .size(ButtonSize::Compact)
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                Icon::new(IconName::GitBranch)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                Label::new(format!(
+                                    "{}: {} · {}",
+                                    localization::localized_str!("Commit to"),
+                                    repo_name,
+                                    branch_name
+                                ))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .truncate(),
+                            ),
+                    ),
+            )
+            .anchor(Anchor::BottomLeft);
+
+        Some(
+            h_flex()
+                .w_full()
+                .px_2()
+                .pt_1p5()
+                .pb_0p5()
+                .justify_between()
+                .items_center()
+                .child(div().min_w_0().flex_1().child(pill))
+                .children(trailing_button)
+                .into_any_element(),
+        )
     }
 
     fn render_commit_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -8244,29 +8436,45 @@ impl GitPanel {
         let signoff = options.signoff;
         let no_verify = options.no_verify;
 
-        let label_color = if self.pending_commit.is_some() {
-            Color::Disabled
+        let button_enabled = can_commit && !self.modal_open && self.pending_commit.is_none();
+        let (bg_color, label_color) = if button_enabled {
+            (
+                cx.theme().colors().text_accent,
+                Color::Custom(cx.theme().colors().background),
+            )
         } else {
-            Color::Default
+            (
+                cx.theme().colors().element_disabled,
+                Color::Disabled,
+            )
         };
 
         h_flex()
             .id("commit-wrapper")
+            .w_full()
+            .bg(bg_color)
+            .rounded_sm()
+            .overflow_hidden()
             .on_hover(cx.listener(move |this, hovered, _, cx| {
                 this.show_placeholders =
                     *hovered && !this.has_staged_changes() && !this.has_unstaged_conflicts();
                 cx.notify()
             }))
-            .child(SplitButton::new(
-                ButtonLike::new_rounded_left(format!("split-button-left-{}", title))
-                    .layer(ElevationIndex::ModalSurface)
-                    .size(ButtonSize::Compact)
-                    .disabled(!can_commit || self.modal_open)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        ButtonLike::new_rounded_left(format!("split-button-left-{}", title))
+                            .style(ButtonStyle::Transparent)
+                            .width(relative(1.0))
+                            .height(rems_from_px(28.0_f32).into())
+                            .disabled(!can_commit || self.modal_open)
                     .child(
                         Label::new(title)
                             .size(LabelSize::Small)
-                            .color(label_color)
-                            .mr_0p5(),
+                            .weight(gpui::FontWeight::MEDIUM)
+                            .color(label_color),
                     )
                     .on_click({
                         let git_panel = cx.weak_entity();
@@ -8301,13 +8509,13 @@ impl GitPanel {
                             }
                         }
                     }),
-                self.render_git_commit_menu(
-                    ElementId::Name(format!("split-button-right-{}", title).into()),
-                    Some(commit_tooltip_focus_handle),
-                    self.generate_commit_message_task.is_some(),
-                    cx,
-                )
-                .into_any_element(),
+            ))
+            .child(self.render_git_commit_menu(
+                ElementId::Name(format!("split-button-right-{}", title).into()),
+                Some(commit_tooltip_focus_handle),
+                self.generate_commit_message_task.is_some(),
+                button_enabled,
+                cx,
             ))
     }
 
@@ -8444,15 +8652,17 @@ impl GitPanel {
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.active_tab;
+        let has_multiple_repositories = self.project.read(cx).repositories(cx).len() > 1;
         let changes_count = if self.is_branch_mode() {
             self.section_file_counts
                 .get(&Section::Branch)
                 .copied()
                 .unwrap_or_default()
+        } else if has_multiple_repositories {
+            self.total_repository_changes(cx)
         } else {
             self.changes_count
         };
-        let has_multiple_repositories = self.project.read(cx).repositories(cx).len() > 1;
 
         let focus_handle = self.focus_handle.clone();
         let tab = |id: ElementId,
@@ -8528,6 +8738,18 @@ impl GitPanel {
                 GitPanelTab::History,
                 ActivateHistoryTab.boxed_clone(),
             ))
+            .when(active_tab == GitPanelTab::History, |this| {
+                this.child(
+                    IconButton::new("open-full-git-graph-tab", IconName::GitGraph)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::text(localization::localized_str!(
+                            "Open Full Git Graph"
+                        )))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_full_git_graph(None, window, cx);
+                        })),
+                )
+            })
             .when(has_multiple_repositories, |this| {
                 this.child(
                     IconButton::new("collapse-all-repositories", IconName::ListCollapse)
@@ -8799,6 +9021,7 @@ impl GitPanel {
                 self._repo_subscriptions.clear();
                 self._repository_history_subscriptions.clear();
                 self.repository_commit_histories.clear();
+                self.repository_graph_layouts.clear();
             }
         }
         cx.notify();
@@ -8876,28 +9099,74 @@ impl GitPanel {
         self.fetch_repository_commit_history_entries(repository, cx);
     }
 
+    fn open_full_git_graph(
+        &self,
+        repository: Option<Entity<Repository>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = repository.or_else(|| self.active_repository.clone()) else {
+            return;
+        };
+        let repo_id = repo.read(cx).id;
+        let git_store = self.project.read(cx).git_store().clone();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                crate::git_graph::open_or_reuse_graph(
+                    workspace,
+                    repo_id,
+                    git_store,
+                    LogSource::All,
+                    None,
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+    }
+
     fn fetch_repository_commit_history_entries(
         &mut self,
         repository: Entity<Repository>,
         cx: &mut Context<Self>,
     ) {
         let repository_id = repository.read(cx).id;
-        let commit_history = match Self::commit_history_log_source(&repository, cx) {
-            None => CommitHistory::Loaded(Rc::from([])),
+        let accents_count = crate::graph_layout::accent_colors_count(&cx.theme().accents());
+        let (commit_history, graph_data) = match Self::commit_history_log_source(&repository, cx) {
+            None => (CommitHistory::Loaded(Rc::from([])), None),
             Some(log_source) => {
                 let log_order = LogOrder::DateOrder;
-                let (entries, is_loading, error) = repository.update(cx, |repository, cx| {
-                    let response = repository.graph_data(log_source, log_order, 0..usize::MAX, cx);
-                    let entries: Rc<[CommitHistoryEntry]> = response
-                        .commits
-                        .iter()
-                        .map(CommitHistoryEntry::from)
-                        .collect();
-                    (entries, response.is_loading, response.error)
-                });
-                commit_history_from_response(entries, is_loading, error)
+                let (entries, graph_data, is_loading, error) =
+                    repository.update(cx, |repository, cx| {
+                        let response =
+                            repository.graph_data(log_source, log_order, 0..usize::MAX, cx);
+                        let entries: Rc<[CommitHistoryEntry]> = response
+                            .commits
+                            .iter()
+                            .map(CommitHistoryEntry::from)
+                            .collect();
+                        let mut graph = crate::graph_layout::GraphData::new(accents_count);
+                        graph.add_commits(&response.commits);
+                        (
+                            entries,
+                            Arc::new(graph),
+                            response.is_loading,
+                            response.error,
+                        )
+                    });
+                (
+                    commit_history_from_response(entries, is_loading, error),
+                    Some(graph_data),
+                )
             }
         };
+
+        if let Some(graph_data) = graph_data {
+            self.repository_graph_layouts
+                .insert(repository_id, graph_data);
+        } else {
+            self.repository_graph_layouts.remove(&repository_id);
+        }
 
         let changed = self.repository_commit_histories.get(&repository_id) != Some(&commit_history);
         self.repository_commit_histories
@@ -8973,7 +9242,6 @@ impl GitPanel {
         let workspace = self.workspace.clone();
         let repo_weak = repository.downgrade();
         let item_count = entries.len();
-        let remote = Self::git_remote_for_repository(&repository, cx);
 
         let focused_history_entry = is_active_repo.then_some(self.focused_history_entry).flatten();
         let active_history_sha = is_active_repo.then_some(self.active_history_sha).flatten();
@@ -8987,6 +9255,24 @@ impl GitPanel {
                     .and_then(|context_menu| context_menu.target_entry_index)
             })
             .flatten();
+
+        let repository_id = repository.read(cx).id;
+        let graph_data = self.repository_graph_layouts.get(&repository_id).cloned();
+        let head_sha: Option<Oid> = repository
+            .read(cx)
+            .head_commit
+            .as_ref()
+            .and_then(|c| c.sha.as_ref().parse().ok());
+        let num_lanes = graph_data
+            .as_ref()
+            .map(|g| {
+                g.max_lanes
+                    .clamp(1, crate::graph_layout::MAX_COMPACT_LANES)
+            })
+            .unwrap_or(1);
+        let graph_width = crate::graph_layout::COMPACT_LEFT_PADDING
+            + crate::graph_layout::COMPACT_LANE_WIDTH * num_lanes as f32
+            + px(4.0);
 
         let ahead_count = repository
             .read(cx)
@@ -9009,7 +9295,8 @@ impl GitPanel {
                         let workspace = workspace;
                         let repo_weak = repo_weak;
                         let git_panel = cx.weak_entity();
-                        move |range, window, cx| {
+                        let graph_data = graph_data;
+                        move |range, _window, cx| {
                             let date_style = GitPanelSettings::get_global(cx).date_style;
                             let visible_data: Vec<Option<Arc<CommitData>>> = repo_weak
                                 .update(cx, |repository, cx| {
@@ -9033,24 +9320,49 @@ impl GitPanel {
                                 .map(|(ix, (entry, data))| {
                                     let index = range.start + ix;
                                     let sha_string = entry.sha.to_string();
-                                    let sha_shared: SharedString = sha_string.clone().into();
                                     let short_sha: SharedString =
                                         sha_string[..7.min(sha_string.len())].to_string().into();
-                                    let tag_names = entry.tag_names.clone();
 
-                                    let (subject, author_name, author_email, timestamp): (
+                                    let ref_labels: Vec<SharedString> = graph_data
+                                        .as_ref()
+                                        .and_then(|g| g.commits.get(index))
+                                        .map(|commit_entry| {
+                                            commit_entry
+                                                .data
+                                                .ref_names
+                                                .iter()
+                                                .filter_map(|ref_name| {
+                                                    let s = ref_name.as_ref();
+                                                    if s == "HEAD" {
+                                                        return None;
+                                                    }
+                                                    let trimmed = s
+                                                        .strip_prefix("HEAD -> ")
+                                                        .or_else(|| s.strip_prefix("tag: "))
+                                                        .unwrap_or(s);
+                                                    (!trimmed.is_empty())
+                                                        .then(|| SharedString::from(trimmed.to_owned()))
+                                                })
+                                                .collect::<Vec<_>>()
+                                        })
+                                        .filter(|refs| !refs.is_empty())
+                                        .unwrap_or_else(|| entry.tag_names.clone());
+
+                                    let (subject, author_name, timestamp): (
                                         SharedString,
                                         SharedString,
-                                        Option<SharedString>,
                                         Option<i64>,
                                     ) = match &data {
                                         Some(data) => (
                                             data.subject.clone(),
                                             data.author_name.clone(),
-                                            Some(data.author_email.clone()),
                                             Some(data.commit_timestamp),
                                         ),
-                                        None => (localization::localized_str!("Loading…").into(), "".into(), None, None),
+                                        None => (
+                                            localization::localized_str!("Loading…").into(),
+                                            "".into(),
+                                            None,
+                                        ),
                                     };
 
                                     let formatted_time: SharedString = timestamp
@@ -9065,14 +9377,7 @@ impl GitPanel {
                                         })
                                         .unwrap_or_else(|| "".into());
 
-                                    let avatar = CommitAvatar::new(
-                                        &sha_shared,
-                                        author_email,
-                                        remote.as_ref(),
-                                    )
-                                    .size(px(14.))
-                                    .render(window, cx);
-
+                                    let is_head = head_sha == Some(entry.sha);
                                     let is_unpushed = index < ahead_count;
                                     let is_focused = focused_history_entry == Some(index);
                                     let is_active = active_history_sha == Some(entry.sha);
@@ -9081,22 +9386,53 @@ impl GitPanel {
                                     let workspace = workspace.clone();
                                     let repo = repo_weak.clone();
                                     let sha_for_click = sha_string;
+                                    let subject_for_tooltip = subject.clone();
+                                    let author_for_tooltip = author_name.clone();
+                                    let short_sha_for_tooltip = short_sha.clone();
 
-                                    let dot_separator = || {
-                                        Label::new("•")
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted)
-                                            .alpha(0.5)
-                                            .flex_none()
+                                    let graph_canvas = {
+                                        let graph_data = graph_data.clone();
+                                        let row_bg = if is_active {
+                                            cx.theme().colors().element_selected
+                                        } else {
+                                            cx.theme().colors().panel_background
+                                        };
+                                        let accents = cx.theme().accents().clone();
+                                        let head_color = cx.theme().colors().border_focused;
+                                        let ahead_color = cx.theme().colors().text_accent;
+
+                                        gpui::canvas(
+                                            |_, _, _| {},
+                                            move |bounds, _, window, _| {
+                                                if let Some(graph_data) = graph_data.as_ref() {
+                                                    crate::graph_layout::paint_compact_graph_row(
+                                                        index,
+                                                        graph_data,
+                                                        is_head,
+                                                        is_unpushed,
+                                                        &accents,
+                                                        head_color,
+                                                        ahead_color,
+                                                        row_bg,
+                                                        bounds,
+                                                        window,
+                                                    );
+                                                }
+                                            },
+                                        )
+                                        .w(graph_width)
+                                        .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
+                                        .flex_shrink_0()
                                     };
 
-                                    v_flex()
+                                    h_flex()
                                         .id((item_id_prefix.clone(), index))
                                         .cursor_pointer()
                                         .w_full()
-                                        .py_1()
-                                        .px_2()
-                                        .gap_0p5()
+                                        .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
+                                        .pr_2()
+                                        .gap_1()
+                                        .items_center()
                                         .border_1()
                                         .border_color(gpui::transparent_black())
                                         .when(
@@ -9119,46 +9455,54 @@ impl GitPanel {
                                                 })
                                             },
                                         )
+                                        .child(graph_canvas)
                                         .child(
                                             h_flex()
-                                                .gap_1()
-                                                .w_full()
+                                                .flex_1()
                                                 .min_w_0()
-                                                .child(Label::new(subject).truncate())
-                                                .children((!tag_names.is_empty()).then(|| {
-                                                    let hidden_tag_count = tag_names
+                                                .gap_1()
+                                                .items_center()
+                                                .child(
+                                                    div().flex_1().min_w_0().child(
+                                                        Label::new(subject)
+                                                            .size(LabelSize::Small)
+                                                            .truncate(),
+                                                    ),
+                                                )
+                                                .children((!ref_labels.is_empty()).then(|| {
+                                                    let hidden_ref_count = ref_labels
                                                         .len()
                                                         .saturating_sub(MAX_HISTORY_TAG_CHIPS);
                                                     h_flex()
                                                         .gap_1()
-                                                        .min_w_0()
+                                                        .flex_shrink_0()
                                                         .children(
-                                                            tag_names
+                                                            ref_labels
                                                                 .iter()
                                                                 .take(MAX_HISTORY_TAG_CHIPS)
-                                                                .map(|tag_name| {
-                                                                    let tag_name = tag_name.clone();
-                                                                    Chip::new(tag_name.clone())
+                                                                .map(|ref_name| {
+                                                                    let ref_name = ref_name.clone();
+                                                                    Chip::new(ref_name.clone())
                                                                         .truncate()
                                                                         .when(
                                                                             !has_context_menu,
                                                                             |chip| {
                                                                                 chip.tooltip(
                                                                                     Tooltip::text(
-                                                                                        tag_name,
+                                                                                        ref_name,
                                                                                     ),
                                                                                 )
                                                                             },
                                                                         )
                                                                 }),
                                                         )
-                                                        .when(hidden_tag_count > 0, |this| {
-                                                            let hidden_tag_names = tag_names
+                                                        .when(hidden_ref_count > 0, |this| {
+                                                            let hidden_ref_names = ref_labels
                                                                 [MAX_HISTORY_TAG_CHIPS..]
                                                                 .join(", ");
                                                             this.child(
                                                                 Chip::new(format!(
-                                                                    "+{hidden_tag_count}"
+                                                                    "+{hidden_ref_count}"
                                                                 ))
                                                                 .bg_color(
                                                                     cx.theme()
@@ -9168,85 +9512,36 @@ impl GitPanel {
                                                                 )
                                                                 .when(!has_context_menu, |chip| {
                                                                     chip.tooltip(Tooltip::text(
-                                                                        hidden_tag_names,
+                                                                        hidden_ref_names,
                                                                     ))
                                                                 }),
                                                             )
                                                         })
-                                                }))
-                                                .when(is_unpushed, |this| {
-                                                    this.child(
-                                                        h_flex()
-                                                            .size_4()
-                                                            .flex_none()
-                                                            .justify_center()
-                                                            .rounded_sm()
-                                                            .border_1()
-                                                            .border_color(
-                                                                cx.theme().colors().border,
-                                                            )
-                                                            .bg(cx
-                                                                .theme()
-                                                                .colors()
-                                                                .element_background)
-                                                            .child(
-                                                                Icon::new(IconName::ArrowUp)
-                                                                    .size(IconSize::XSmall),
-                                                            ),
-                                                    )
-                                                }),
+                                                })),
                                         )
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .gap_1p5()
-                                                .child(div().flex_none().child(avatar))
-                                                .when(!author_name.is_empty(), |this| {
-                                                    this.child(
-                                                        Label::new(author_name)
-                                                            .size(LabelSize::Small)
-                                                            .color(Color::Muted)
-                                                            .truncate(),
-                                                    )
-                                                    .child(dot_separator())
-                                                })
-                                                .when(!formatted_time.is_empty(), |this| {
-                                                    this.child(
-                                                        Label::new(formatted_time)
-                                                            .size(LabelSize::Small)
-                                                            .color(Color::Muted)
-                                                            .flex_none(),
-                                                    )
-                                                    .child(dot_separator())
-                                                })
-                                                .child(
-                                                    Label::new(short_sha.clone())
-                                                        .size(LabelSize::Small)
-                                                        .color(Color::Muted)
-                                                        .flex_none(),
-                                                ),
-                                        )
+                                        .when(!formatted_time.is_empty(), |this| {
+                                            this.child(
+                                                Label::new(formatted_time)
+                                                    .size(LabelSize::XSmall)
+                                                    .color(Color::Muted)
+                                                    .flex_none(),
+                                            )
+                                        })
                                         .when(!has_context_menu, |this| {
                                             this.tooltip(move |_, cx| {
-                                                let description = if is_unpushed {
-                                                    SharedString::from({
-        let __zed_i18n_arg_0 = format!("{}", short_sha.clone());
-        localization::format_message(
-            "Contains Unpushed Changes — {}",
-            &[
-                ("0", __zed_i18n_arg_0)
-            ],
-        )
-    })
+                                                let meta = if author_for_tooltip.is_empty() {
+                                                    short_sha_for_tooltip.clone()
                                                 } else {
-                                                    short_sha.clone()
+                                                    SharedString::from(format!(
+                                                        "{} · {}",
+                                                        author_for_tooltip,
+                                                        short_sha_for_tooltip
+                                                    ))
                                                 };
-
                                                 Tooltip::with_meta(
-                                                    localization::localized_str!("View Commit Diff"),
+                                                    subject_for_tooltip.clone(),
                                                     None,
-                                                    description,
+                                                    meta,
                                                     cx,
                                                 )
                                             })
@@ -11000,6 +11295,7 @@ impl GitPanel {
             self.repository_section_entries.remove(&repository_id);
             self.repository_entry_scroll_handles.remove(&repository_id);
             self.repository_commit_histories.remove(&repository_id);
+            self.repository_graph_layouts.remove(&repository_id);
             self.repository_commit_history_scroll_handles
                 .remove(&repository_id);
             self._repository_history_subscriptions
@@ -11038,6 +11334,11 @@ impl GitPanel {
                     .iter()
                     .any(|(existing_id, _)| existing_id == repository_id)
             });
+        self.repository_graph_layouts.retain(|repository_id, _| {
+            repositories
+                .iter()
+                .any(|(existing_id, _)| existing_id == repository_id)
+        });
         self.repository_commit_history_scroll_handles
             .retain(|repository_id, _| {
                 repositories
@@ -11078,15 +11379,7 @@ impl GitPanel {
 
     fn repository_should_auto_expand(repository: &Repository) -> bool {
         let summary = repository.status_summary();
-        if summary.count > 0 || summary.conflict > 0 {
-            return true;
-        }
-        repository
-            .branch
-            .as_ref()
-            .and_then(|branch| branch.upstream.as_ref())
-            .and_then(|upstream| upstream.tracking.status())
-            .is_some_and(|status| status.ahead > 0 || status.behind > 0)
+        summary.count > 0 || summary.conflict > 0
     }
 
     fn sorted_repositories(&self, cx: &App) -> Vec<Entity<Repository>> {
@@ -11372,6 +11665,53 @@ impl GitPanel {
         cx.notify();
     }
 
+    fn toggle_repository_expanded(
+        &mut self,
+        repository: Entity<Repository>,
+        cx: &mut Context<Self>,
+    ) {
+        let repository_state = repository.read(cx);
+        let repository_key = Self::repository_key(repository_state);
+        self.multi_repository_selection =
+            Some(MultiRepositorySelection::Repository(repository_state.id));
+        let expanded = if self.expanded_repositories.contains(&repository_key) {
+            self.expanded_repositories.remove(&repository_key);
+            false
+        } else {
+            self.expanded_repositories.insert(repository_key);
+            true
+        };
+        if expanded && self.active_tab == GitPanelTab::History {
+            self.load_repository_commit_history(repository, cx);
+        }
+        self.serialize(cx);
+        cx.notify();
+    }
+
+    fn select_repository_and_expand(
+        &mut self,
+        repository: Entity<Repository>,
+        cx: &mut Context<Self>,
+    ) {
+        let repository_state = repository.read(cx);
+        let repository_key = Self::repository_key(repository_state);
+        self.multi_repository_selection =
+            Some(MultiRepositorySelection::Repository(repository_state.id));
+        let newly_expanded = self.expanded_repositories.insert(repository_key);
+        if newly_expanded && self.active_tab == GitPanelTab::History {
+            self.load_repository_commit_history(repository.clone(), cx);
+        }
+        if self
+            .active_repository
+            .as_ref()
+            .is_none_or(|active_repository| active_repository != &repository)
+        {
+            repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+        }
+        self.serialize(cx);
+        cx.notify();
+    }
+
     fn activate_repository_for_remote_action(
         &mut self,
         repository: Entity<Repository>,
@@ -11518,13 +11858,11 @@ impl GitPanel {
                 == Some(&MultiRepositorySelection::Repository(repository_state.id));
         let is_expanded = self.repository_is_expanded(&repository, cx);
         let remote_button = branch.as_ref().and_then(|branch| {
-            render_remote_button(
+            crate::render_compact_remote_button(
                 format!("repository-remote-{repository_key}"),
                 branch,
                 Some(self.focus_handle(cx)),
-                true,
                 self.pending_remote_operation,
-                self.remote_action_menu_handle.clone(),
             )
             .map(IntoElement::into_any_element)
         });
@@ -11548,11 +11886,6 @@ impl GitPanel {
                     )
                     .size(ButtonSize::None)
                     .label_size(LabelSize::XSmall)
-                    .start_icon(
-                        Icon::new(IconName::GitBranch)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                    )
                     .truncate(true),
                     Tooltip::for_action_title(localization::localized_str!("Switch Branch"), &zed_actions::git::Switch),
                 )
@@ -11565,20 +11898,32 @@ impl GitPanel {
             .py_1()
             .gap_1()
             .cursor_pointer()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .bg(cx.theme().colors().editor_subheader_background)
+            .border_l_2()
+            .border_color(if is_active {
+                cx.theme().colors().border_focused
+            } else {
+                gpui::transparent_black()
+            })
             .when(is_active, |this| {
-                this.bg(cx.theme().colors().element_selected)
+                this.bg(cx.theme().colors().element_selected.opacity(0.45))
             })
             .when(is_keyboard_selected, |this| {
                 this.bg(cx.theme().colors().element_active)
             })
             .hover(|this| this.bg(cx.theme().colors().element_hover))
-            .child(Disclosure::new(
-                format!("repository-disclosure-{repository_key}"),
-                is_expanded,
-            ))
+            .child(
+                Disclosure::new(
+                    format!("repository-disclosure-{repository_key}"),
+                    is_expanded,
+                )
+                .on_click({
+                    let repository = repository.clone();
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_repository_expanded(repository.clone(), cx);
+                    })
+                }),
+            )
             .child(
                 Icon::new(if is_expanded {
                     IconName::FolderOpen
@@ -11592,7 +11937,12 @@ impl GitPanel {
                 div()
                     .min_w_0()
                     .flex_1()
-                    .child(Label::new(display_name).size(LabelSize::Small).truncate()),
+                    .child(
+                        Label::new(display_name)
+                            .size(LabelSize::Small)
+                            .weight(gpui::FontWeight::MEDIUM)
+                            .truncate(),
+                    ),
             )
             .child(
                 div()
@@ -11601,6 +11951,10 @@ impl GitPanel {
                     ))
                     .min_w_0()
                     .max_w(relative(0.4))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_xs()
+                    .bg(cx.theme().colors().element_background)
                     .on_mouse_down(MouseButton::Left, {
                         let repository = repository.clone();
                         cx.listener(move |this, _, _, cx| {
@@ -11613,7 +11967,21 @@ impl GitPanel {
             )
             .when(summary.count > 0, |this| {
                 this.child(
-                    Label::new(summary.count.to_string())
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_xs()
+                        .bg(cx.theme().colors().element_active)
+                        .child(
+                            Label::new(summary.count.to_string())
+                                .size(LabelSize::XSmall)
+                                .color(Color::Accent),
+                        ),
+                )
+            })
+            .when(summary.count == 0 && summary.conflict == 0, |this| {
+                this.child(
+                    Label::new(localization::localized_str!("No changes"))
                         .size(LabelSize::XSmall)
                         .color(Color::Muted),
                 )
@@ -11641,6 +12009,29 @@ impl GitPanel {
             }))
             .child(
                 div()
+                    .id(format!("repository-graph-container-{repository_key}"))
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        IconButton::new(
+                            format!("repository-open-graph-{repository_key}"),
+                            IconName::GitGraph,
+                        )
+                        .icon_size(IconSize::XSmall)
+                        .tooltip(Tooltip::text(localization::localized_str!(
+                            "Open Full Git Graph"
+                        )))
+                        .on_click({
+                            let repository = repository.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                this.open_full_git_graph(Some(repository.clone()), window, cx);
+                            })
+                        }),
+                    ),
+            )
+            .child(
+                div()
                     .id(format!("repository-actions-container-{repository_key}"))
                     .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -11654,7 +12045,7 @@ impl GitPanel {
             .on_click({
                 let repository = repository.clone();
                 cx.listener(move |this, _, _, cx| {
-                    this.toggle_repository(repository.clone(), cx);
+                    this.select_repository_and_expand(repository.clone(), cx);
                 })
             })
             .into_any_element()
@@ -11684,6 +12075,8 @@ impl GitPanel {
         } else {
             section_entries.list
         };
+        let has_unstaged_changes = section_entries.has_unstaged_changes;
+        let has_changes = section_entries.has_changes;
         let tracked_count = section_entries.tracked_count;
         let untracked_count = section_entries.untracked_count;
         let visible_entry_indices: Arc<[usize]> = self
@@ -11702,8 +12095,6 @@ impl GitPanel {
             .id(format!("repository-entries-{repository_key}"))
             .w_full()
             .h(row_height * visible_count as f32)
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
             .when(entries.is_empty(), |this| {
                 this.child(
                     h_flex().h(row_height).px_3().child(
@@ -11750,16 +12141,30 @@ impl GitPanel {
                                             .get(&repository_key)
                                             .is_some_and(|sections| sections.contains(&section));
                                         let repository_key_for_section = repository_key.clone();
+                                        let stage_repo = repository.clone();
+                                        let stage_all = has_unstaged_changes;
+                                        let stage_tooltip = if stage_all {
+                                            localization::localized_str!("Stage All")
+                                        } else {
+                                            localization::localized_str!("Unstage All")
+                                        };
+                                        let collapse_repo = repository.clone();
+                                        let collapse_repo_key = repository_key.clone();
+                                        let section_repo_key = repository_key.clone();
+                                        let view_options_menu = (index == 0).then(|| {
+                                            this.render_repository_view_options_menu(
+                                                repository_key.clone(),
+                                                tree_view,
+                                                cx,
+                                            )
+                                        });
                                         return h_flex()
                                             .id(format!(
                                                 "repository-section-{repository_key}-{index}"
                                             ))
                                             .h(row_height)
                                             .w_full()
-                                            .px_3()
-                                            .bg(cx.theme().colors().editor_subheader_background)
-                                            .border_t_1()
-                                            .border_color(cx.theme().colors().border_variant)
+                                            .px_2()
                                             .cursor_pointer()
                                             .gap_1()
                                             .when(is_keyboard_selected, |this| {
@@ -11777,6 +12182,78 @@ impl GitPanel {
                                                     .color(Color::Muted),
                                             )
                                             .child(div().flex_1())
+                                            .when(index == 0 && tree_view, |this| {
+                                                this.child(
+                                                    div()
+                                                        .id(format!("repository-collapse-all-wrap-{collapse_repo_key}-{index}"))
+                                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                        .on_click(|_, _, cx| cx.stop_propagation())
+                                                        .child(
+                                                            IconButton::new(
+                                                                format!("repository-collapse-all-{collapse_repo_key}-{index}"),
+                                                                IconName::ListCollapse,
+                                                            )
+                                                            .icon_size(IconSize::XSmall)
+                                                            .icon_color(Color::Muted)
+                                                            .tooltip(|_, cx| Tooltip::simple("Collapse All Folders", cx))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.collapse_all_repository_directories(
+                                                                    &collapse_repo,
+                                                                    collapse_repo_key.clone(),
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                        ),
+                                                )
+                                            })
+                                            .when_some(view_options_menu, |this, menu| {
+                                                this.child(
+                                                    div()
+                                                        .id(format!("repository-view-options-wrap-{repository_key}-{index}"))
+                                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                        .on_click(|_, _, cx| cx.stop_propagation())
+                                                        .child(menu),
+                                                )
+                                            })
+                                            .when(has_changes, |this| {
+                                                this.child(
+                                                    div()
+                                                        .id(format!("repository-stage-all-wrap-{section_repo_key}-{index}"))
+                                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                        .on_click(|_, _, cx| cx.stop_propagation())
+                                                        .child(
+                                                            IconButton::new(
+                                                                format!("repository-stage-all-{section_repo_key}-{index}"),
+                                                                if stage_all { IconName::Plus } else { IconName::Dash },
+                                                            )
+                                                            .icon_size(IconSize::XSmall)
+                                                            .icon_color(Color::Muted)
+                                                            .tooltip(move |_, cx| Tooltip::simple(stage_tooltip, cx))
+                                                            .on_click(cx.listener(move |_this, _, _, cx| {
+                                                                let task = stage_repo.update(cx, |repository, cx| {
+                                                                    if stage_all {
+                                                                        repository.stage_all(cx)
+                                                                    } else {
+                                                                        repository.unstage_all(cx)
+                                                                    }
+                                                                });
+                                                                cx.spawn(async move |this, cx| {
+                                                                    if let Err(error) = task.await {
+                                                                        this.update(cx, |this, cx| {
+                                                                            this.show_error_toast(
+                                                                                if stage_all { "add" } else { "reset" },
+                                                                                error,
+                                                                                cx,
+                                                                            );
+                                                                        })?;
+                                                                    }
+                                                                    anyhow::Ok(())
+                                                                })
+                                                                .detach_and_log_err(cx);
+                                                            })),
+                                                        ),
+                                                )
+                                            })
                                             .child(
                                                 Label::new(section_count.to_string())
                                                     .size(LabelSize::XSmall)
@@ -12202,81 +12679,6 @@ impl GitPanel {
             .into_any_element()
     }
 
-    fn render_repository_controls(
-        &self,
-        repository: Entity<Repository>,
-        section_entries: &RepositorySectionEntries,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let repository_key = Self::repository_key(repository.read(cx));
-        let tree_view = self
-            .repository_tree_views
-            .get(&repository_key)
-            .copied()
-            .unwrap_or_else(|| GitPanelSettings::get_global(cx).tree_view);
-        let has_changes = section_entries.has_changes;
-        let stage = section_entries.has_unstaged_changes;
-        let label = if stage { localization::localized_str!("Stage All") } else { localization::localized_str!("Unstage All") };
-
-        h_flex()
-            .w_full()
-            .px_2()
-            .py_0p5()
-            .justify_end()
-            .gap_1()
-            .bg(cx.theme().colors().editor_subheader_background)
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .when(tree_view, |this| {
-                let repository = repository.clone();
-                let repository_key = repository_key.clone();
-                this.child(
-                    IconButton::new(
-                        format!("repository-collapse-all-{repository_key}"),
-                        IconName::ListCollapse,
-                    )
-                    .icon_size(IconSize::Small)
-                    .tooltip(|_, cx| Tooltip::simple("Collapse All Folders", cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.collapse_all_repository_directories(
-                            &repository,
-                            repository_key.clone(),
-                            cx,
-                        );
-                    })),
-                )
-            })
-            .child(self.render_repository_view_options_menu(repository_key.clone(), tree_view, cx))
-            .child(
-                Button::new(format!("repository-stage-all-{repository_key}"), label)
-                    .label_size(LabelSize::Small)
-                    .disabled(!has_changes)
-                    .on_click(cx.listener(move |_this, _, _, cx| {
-                        let task = repository.update(cx, |repository, cx| {
-                            if stage {
-                                repository.stage_all(cx)
-                            } else {
-                                repository.unstage_all(cx)
-                            }
-                        });
-                        cx.spawn(async move |this, cx| {
-                            if let Err(error) = task.await {
-                                this.update(cx, |this, cx| {
-                                    this.show_error_toast(
-                                        if stage { "add" } else { "reset" },
-                                        error,
-                                        cx,
-                                    );
-                                })?;
-                            }
-                            anyhow::Ok(())
-                        })
-                        .detach_and_log_err(cx);
-                    })),
-            )
-            .into_any_element()
-    }
-
     fn render_repository_section(
         &self,
         repository: Entity<Repository>,
@@ -12285,10 +12687,6 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_expanded = self.repository_is_expanded(&repository, cx);
-        let is_active = self
-            .active_repository
-            .as_ref()
-            .is_some_and(|active_repository| active_repository == &repository);
         let history_row_height = rems(3.25).to_pixels(window.rem_size());
         let expanded_count = self.expanded_repositories.len();
         let max_height_ratio = if expanded_count > 1 { 0.45 } else { 1.0 };
@@ -12308,45 +12706,40 @@ impl GitPanel {
         v_flex()
             .w_full()
             .overflow_hidden()
-            .rounded_sm()
-            .border_1()
-            .border_color(if is_active {
-                cx.theme().colors().border_focused
-            } else {
-                cx.theme().colors().border_variant
-            })
             .child(self.render_repository_header(repository.clone(), window, cx))
             .when(is_expanded && show_entries, |this| {
-                this.when(is_active, |this| {
-                    this.children(self.render_footer(false, window, cx))
-                        .when(self.amend_pending, |this| {
-                            this.child(self.render_pending_amend(cx))
-                        })
-                        .when(!self.amend_pending, |this| {
-                            this.children(self.render_previous_commit(window, cx))
-                        })
-                })
-                .child(self.render_repository_controls(repository.clone(), &section_entries, cx))
-                .child(self.render_repository_entries(
-                    repository.clone(),
-                    section_entries,
-                    window,
-                    cx,
-                ))
-            })
-            .when(is_expanded && !show_entries, |this| {
                 this.child(
-                    div()
-                        .w_full()
-                        .h(rems(3.25) * visible_history_entries as f32)
-                        .flex_none()
-                        .border_b_1()
+                    v_flex()
+                        .ml_3()
+                        .pl_2()
+                        .border_l_1()
                         .border_color(cx.theme().colors().border_variant)
-                        .child(self.render_history_tab_for_repository(
+                        .child(self.render_repository_entries(
                             repository.clone(),
+                            section_entries,
                             window,
                             cx,
                         )),
+                )
+            })
+            .when(is_expanded && !show_entries, |this| {
+                this.child(
+                    v_flex()
+                        .ml_3()
+                        .pl_2()
+                        .border_l_1()
+                        .border_color(cx.theme().colors().border_variant)
+                        .child(
+                            div()
+                                .w_full()
+                                .h(rems(3.25) * visible_history_entries as f32)
+                                .flex_none()
+                                .child(self.render_history_tab_for_repository(
+                                    repository.clone(),
+                                    window,
+                                    cx,
+                                )),
+                        ),
                 )
             })
             .into_any_element()
@@ -12370,10 +12763,6 @@ impl Render for GitPanel {
         let project = self.project.read(cx);
         let repositories = self.sorted_repositories(cx);
         let has_multiple_repositories = repositories.len() > 1;
-        let active_repository_is_expanded = self
-            .active_repository
-            .as_ref()
-            .is_some_and(|repository| self.repository_is_expanded(repository, cx));
         let has_entries = !self.entries.is_empty();
         let has_write_access = self.has_write_access(cx);
         // Branch rows are read-only, so actions on the selected rows only
@@ -12483,8 +12872,8 @@ impl Render for GitPanel {
                                     .id("repository-list")
                                     .flex_1()
                                     .min_h_0()
-                                    .p_1()
-                                    .gap_1()
+                                    .py_1()
+                                    .gap_2()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.repository_list_scroll_handle)
                                     .children(repositories.into_iter().map(|repository| {
@@ -12500,7 +12889,7 @@ impl Render for GitPanel {
                     )
                     .when(
                         !has_multiple_repositories
-                            || active_repository_is_expanded
+                            || self.active_tab == GitPanelTab::Changes
                             || self.commit_editor_layout.is_expanded(),
                         |this| {
                             this.map(|this| match self.active_tab {
@@ -12530,24 +12919,42 @@ impl Render for GitPanel {
                                             })
                                         },
                                     )
-                                    .when(
-                                        !has_multiple_repositories || self.commit_editor_layout.is_expanded(),
-                                        |this| {
-                                            this.children(self.render_footer(true, window, cx))
-                                                .when(self.amend_pending, |this| {
-                                                    this.child(self.render_pending_amend(cx))
-                                                })
-                                                .when(!self.amend_pending, |this| {
-                                                    this.children(
-                                                        self.render_previous_commit(window, cx),
-                                                    )
-                                                })
-                                        },
+                                    .child(
+                                        v_flex()
+                                            .w_full()
+                                            .when(
+                                                has_multiple_repositories
+                                                    && !self.commit_editor_layout.is_expanded(),
+                                                |this| {
+                                                    this.border_t_1()
+                                                        .border_color(cx.theme().colors().border_variant)
+                                                },
+                                            )
+                                            .children(self.render_footer(
+                                                !has_multiple_repositories,
+                                                window,
+                                                cx,
+                                            ))
+                                            .when(self.amend_pending, |this| {
+                                                this.child(self.render_pending_amend(cx))
+                                            })
+                                            .when(!self.amend_pending, |this| {
+                                                this.children(
+                                                    self.render_previous_commit(window, cx),
+                                                )
+                                            }),
                                     ),
                                 GitPanelTab::History => this
                                     .when(!has_multiple_repositories, |this| {
                                         this.child(self.render_history_tab(window, cx))
-                                    }),
+                                    })
+                                    .when(
+                                        has_multiple_repositories
+                                            && self.commit_editor_layout.is_expanded(),
+                                        |this| {
+                                            this.children(self.render_footer(false, window, cx))
+                                        },
+                                    ),
                             })
                         },
                     )

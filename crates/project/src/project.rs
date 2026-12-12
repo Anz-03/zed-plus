@@ -8,6 +8,7 @@ pub mod debounced_delay;
 pub mod debugger;
 pub mod git_store;
 pub mod image_store;
+pub mod local_history;
 pub mod lsp_command;
 pub mod lsp_store;
 pub mod manifest_tree;
@@ -442,6 +443,9 @@ pub enum Event {
     GlobalSkillsChanged,
     BufferEdited {
         source: BufferEditSource,
+    },
+    LocalHistoryUpdated {
+        abs_path: PathBuf,
     },
 }
 
@@ -4120,6 +4124,41 @@ impl Project {
     ) -> Option<()> {
         if matches!(event, BufferEvent::Edited { .. } | BufferEvent::Reloaded) {
             self.request_buffer_diff_recalculation(&buffer, cx);
+        }
+
+        if let BufferEvent::Saved = event {
+            if self.is_local() {
+                let buf = buffer.read(cx);
+                if let Some(file) = buf.file()
+                    && let Some(worktree) = self.worktree_for_id(file.worktree_id(cx), cx)
+                {
+                    let worktree_root = worktree.read(cx).abs_path();
+                    let abs_path = worktree_root.join(file.path().as_std_path());
+                    let rel_path = file.path().as_unix_str().to_owned();
+                    let content = buf.text().into_bytes();
+                    let config = local_history::LocalHistoryConfig::default();
+                    cx.spawn(async move |this, cx| {
+                        let recorded = cx
+                            .background_spawn(async move {
+                                local_history::record_snapshot(
+                                    worktree_root.as_ref(),
+                                    &rel_path,
+                                    &content,
+                                    config,
+                                )
+                                .log_err()
+                            })
+                            .await;
+                        if recorded.is_some() {
+                            this.update(cx, |_, cx| {
+                                cx.emit(Event::LocalHistoryUpdated { abs_path });
+                            })
+                            .ok();
+                        }
+                    })
+                    .detach();
+                }
+            }
         }
 
         if let BufferEvent::Edited { source } = event {

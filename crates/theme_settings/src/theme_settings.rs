@@ -77,6 +77,7 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
     if load_user_themes {
         let registry = ThemeRegistry::global(cx);
         load_bundled_themes(&registry);
+        load_bundled_icon_themes(&registry);
     }
 
     let theme = configured_theme(cx);
@@ -238,6 +239,30 @@ pub fn load_bundled_themes(registry: &ThemeRegistry) {
         let refined = refine_theme_family(theme_family);
         registry.insert_theme_families([refined]);
     }
+}
+
+/// Loads the icon themes bundled with the Zed binary into the registry.
+pub fn load_bundled_icon_themes(registry: &ThemeRegistry) {
+    let icon_theme_path = std::path::Path::new("icons/material/material-icon-theme.json");
+    let icons_root_dir = std::path::Path::new("icons/material");
+    let Some(contents) = registry
+        .assets()
+        .load("icons/material/material-icon-theme.json")
+        .log_err()
+        .flatten()
+    else {
+        return;
+    };
+
+    registry
+        .load_icon_theme(icon_theme_path, icons_root_dir, contents.into_owned())
+        .with_context(|| {
+            format!(
+                "failed to load bundled icon theme at path \"{}\"",
+                icon_theme_path.display()
+            )
+        })
+        .log_err();
 }
 
 /// Loads a user theme from the given bytes into the registry.

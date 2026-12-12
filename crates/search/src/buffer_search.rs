@@ -259,7 +259,35 @@ impl Render for BufferSearchBar {
                             SearchSource::BufferSearchBar(cx),
                             focus_handle.clone(),
                         ))
-                    }),
+                    })
+                    .child(
+                        IconButton::new("buffer-search-bar-filter-lines", IconName::Filter)
+                            .icon_size(IconSize::Small)
+                            .shape(IconButtonShape::Square)
+                            .tooltip({
+                                let focus_handle = focus_handle.clone();
+                                move |_window, cx| {
+                                    Tooltip::for_action_in(
+                                        localization::localized_str!("Filter Lines"),
+                                        &crate::FilterLinesByKeyword,
+                                        &focus_handle,
+                                        cx,
+                                    )
+                                }
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                let query = this.query_editor.read(cx).text(cx);
+                                crate::filter_lines::set_pending_filter_query(
+                                    query,
+                                    this.search_options,
+                                    cx,
+                                );
+                                window.dispatch_action(
+                                    Box::new(crate::FilterLinesByKeyword),
+                                    cx,
+                                );
+                            })),
+                    ),
             );
 
         let mode_column = h_flex()

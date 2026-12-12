@@ -8,6 +8,10 @@ use crate::{
     commit_view::{CommitView, CommitViewOptions},
     git_status_icon,
     git_timestamp::format_git_timestamp,
+    graph_layout::{
+        AllCommitCount, CommitLineSegment, CurveKind, GraphData, accent_colors_count,
+        paint_dashed_connector, to_row_center,
+    },
 };
 use collections::{BTreeMap, HashMap, IndexSet};
 use editor::Editor;
@@ -15,7 +19,7 @@ use file_icons::FileIcons;
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, ParsedGitRemote,
     parse_git_remote_url,
-    repository::{InitialGraphCommitData, LogOrder, LogSource, RepoPath, SearchCommitArgs},
+    repository::{LogOrder, LogSource, RepoPath, SearchCommitArgs},
     status::{FileStatus, StatusCode, TrackedStatus},
 };
 use gpui::{
@@ -39,6 +43,9 @@ use project::{
     },
 };
 use settings::{GitDateStyle, RegisterSetting, Settings};
+#[cfg(test)]
+use git::repository::InitialGraphCommitData;
+#[cfg(test)]
 use smallvec::{SmallVec, smallvec};
 use std::{
     cell::Cell,
@@ -53,7 +60,6 @@ use zed_actions::{
     search::{SelectNextMatch, SelectPreviousMatch, ToggleCaseSensitive},
 };
 
-use theme::AccentColors;
 use time::{OffsetDateTime, UtcOffset, format_description::BorrowedFormatItem};
 use ui::{
     Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, ContextMenuEntry, DiffStat,
@@ -648,433 +654,6 @@ fn format_timestamp(timestamp: i64, date_style: GitDateStyle, cx: &App) -> Strin
         })
 }
 
-fn accent_colors_count(accents: &AccentColors) -> usize {
-    accents.0.len()
-}
-
-#[derive(Copy, Clone, Debug)]
-struct BranchColor(u8);
-
-#[derive(Debug)]
-enum LaneState {
-    Empty,
-    Active {
-        child: Oid,
-        parent: Oid,
-        color: Option<BranchColor>,
-        starting_row: usize,
-        starting_col: usize,
-        destination_column: Option<usize>,
-        segments: SmallVec<[CommitLineSegment; 1]>,
-    },
-}
-
-impl LaneState {
-    fn to_commit_lines(
-        &mut self,
-        ending_row: usize,
-        lane_column: usize,
-        parent_column: usize,
-        parent_color: BranchColor,
-    ) -> Option<CommitLine> {
-        let state = std::mem::replace(self, LaneState::Empty);
-
-        match state {
-            LaneState::Active {
-                #[cfg_attr(not(test), allow(unused_variables))]
-                parent,
-                #[cfg_attr(not(test), allow(unused_variables))]
-                child,
-                color,
-                starting_row,
-                starting_col,
-                destination_column,
-                mut segments,
-            } => {
-                let final_destination = destination_column.unwrap_or(parent_column);
-                let final_color = color.unwrap_or(parent_color);
-
-                Some(CommitLine {
-                    #[cfg(test)]
-                    child,
-                    #[cfg(test)]
-                    parent,
-                    child_column: starting_col,
-                    full_interval: starting_row..ending_row,
-                    color_idx: final_color.0 as usize,
-                    segments: {
-                        match segments.last_mut() {
-                            Some(CommitLineSegment::Straight { to_row })
-                                if *to_row == usize::MAX =>
-                            {
-                                if final_destination != lane_column {
-                                    *to_row = ending_row - 1;
-
-                                    let curved_line = CommitLineSegment::Curve {
-                                        to_column: final_destination,
-                                        on_row: ending_row,
-                                        curve_kind: CurveKind::Checkout,
-                                    };
-
-                                    if *to_row == starting_row {
-                                        let last_index = segments.len() - 1;
-                                        segments[last_index] = curved_line;
-                                    } else {
-                                        segments.push(curved_line);
-                                    }
-                                } else {
-                                    *to_row = ending_row;
-                                }
-                            }
-                            Some(CommitLineSegment::Curve {
-                                on_row,
-                                to_column,
-                                curve_kind,
-                            }) if *on_row == usize::MAX => {
-                                if *to_column == usize::MAX {
-                                    *to_column = final_destination;
-                                }
-                                if matches!(curve_kind, CurveKind::Merge) {
-                                    *on_row = starting_row + 1;
-                                    if *on_row < ending_row {
-                                        if *to_column != final_destination {
-                                            segments.push(CommitLineSegment::Straight {
-                                                to_row: ending_row - 1,
-                                            });
-                                            segments.push(CommitLineSegment::Curve {
-                                                to_column: final_destination,
-                                                on_row: ending_row,
-                                                curve_kind: CurveKind::Checkout,
-                                            });
-                                        } else {
-                                            segments.push(CommitLineSegment::Straight {
-                                                to_row: ending_row,
-                                            });
-                                        }
-                                    } else if *to_column != final_destination {
-                                        segments.push(CommitLineSegment::Curve {
-                                            to_column: final_destination,
-                                            on_row: ending_row,
-                                            curve_kind: CurveKind::Checkout,
-                                        });
-                                    }
-                                } else {
-                                    *on_row = ending_row;
-                                    if *to_column != final_destination {
-                                        segments.push(CommitLineSegment::Straight {
-                                            to_row: ending_row,
-                                        });
-                                        segments.push(CommitLineSegment::Curve {
-                                            to_column: final_destination,
-                                            on_row: ending_row,
-                                            curve_kind: CurveKind::Checkout,
-                                        });
-                                    }
-                                }
-                            }
-                            Some(CommitLineSegment::Curve {
-                                on_row, to_column, ..
-                            }) => {
-                                if *on_row < ending_row {
-                                    if *to_column != final_destination {
-                                        segments.push(CommitLineSegment::Straight {
-                                            to_row: ending_row - 1,
-                                        });
-                                        segments.push(CommitLineSegment::Curve {
-                                            to_column: final_destination,
-                                            on_row: ending_row,
-                                            curve_kind: CurveKind::Checkout,
-                                        });
-                                    } else {
-                                        segments.push(CommitLineSegment::Straight {
-                                            to_row: ending_row,
-                                        });
-                                    }
-                                } else if *to_column != final_destination {
-                                    segments.push(CommitLineSegment::Curve {
-                                        to_column: final_destination,
-                                        on_row: ending_row,
-                                        curve_kind: CurveKind::Checkout,
-                                    });
-                                }
-                            }
-                            _ => {}
-                        }
-
-                        segments
-                    },
-                })
-            }
-            LaneState::Empty => None,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        match self {
-            LaneState::Empty => true,
-            LaneState::Active { .. } => false,
-        }
-    }
-}
-
-struct CommitEntry {
-    data: Arc<InitialGraphCommitData>,
-    lane: usize,
-    color_idx: usize,
-}
-
-type ActiveLaneIdx = usize;
-
-enum AllCommitCount {
-    NotLoaded,
-    Loading(usize),
-    FullyLoaded(usize),
-}
-
-#[derive(Debug)]
-enum CurveKind {
-    Merge,
-    Checkout,
-}
-
-#[derive(Debug)]
-enum CommitLineSegment {
-    Straight {
-        to_row: usize,
-    },
-    Curve {
-        to_column: usize,
-        on_row: usize,
-        curve_kind: CurveKind,
-    },
-}
-
-#[derive(Debug)]
-struct CommitLine {
-    #[cfg(test)]
-    child: Oid,
-    #[cfg(test)]
-    parent: Oid,
-    child_column: usize,
-    full_interval: Range<usize>,
-    color_idx: usize,
-    segments: SmallVec<[CommitLineSegment; 1]>,
-}
-
-impl CommitLine {
-    fn get_first_visible_segment_idx(&self, first_visible_row: usize) -> Option<(usize, usize)> {
-        if first_visible_row > self.full_interval.end {
-            return None;
-        } else if first_visible_row <= self.full_interval.start {
-            return Some((0, self.child_column));
-        }
-
-        let mut current_column = self.child_column;
-
-        for (idx, segment) in self.segments.iter().enumerate() {
-            match segment {
-                CommitLineSegment::Straight { to_row } => {
-                    if *to_row >= first_visible_row {
-                        return Some((idx, current_column));
-                    }
-                }
-                CommitLineSegment::Curve {
-                    to_column, on_row, ..
-                } => {
-                    if *on_row >= first_visible_row {
-                        return Some((idx, current_column));
-                    }
-                    current_column = *to_column;
-                }
-            }
-        }
-
-        None
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct CommitLineKey {
-    child: Oid,
-    parent: Oid,
-}
-
-struct GraphData {
-    lane_states: SmallVec<[LaneState; 8]>,
-    lane_colors: HashMap<ActiveLaneIdx, BranchColor>,
-    parent_to_lanes: HashMap<Oid, SmallVec<[usize; 1]>>,
-    next_color: BranchColor,
-    accent_colors_count: usize,
-    commits: Vec<Rc<CommitEntry>>,
-    max_commit_count: AllCommitCount,
-    max_lanes: usize,
-    lines: Vec<Rc<CommitLine>>,
-    active_commit_lines: HashMap<CommitLineKey, usize>,
-    active_commit_lines_by_parent: HashMap<Oid, SmallVec<[usize; 1]>>,
-}
-
-impl GraphData {
-    fn new(accent_colors_count: usize) -> Self {
-        GraphData {
-            lane_states: SmallVec::default(),
-            lane_colors: HashMap::default(),
-            parent_to_lanes: HashMap::default(),
-            next_color: BranchColor(0),
-            accent_colors_count,
-            commits: Vec::default(),
-            max_commit_count: AllCommitCount::NotLoaded,
-            max_lanes: 0,
-            lines: Vec::default(),
-            active_commit_lines: HashMap::default(),
-            active_commit_lines_by_parent: HashMap::default(),
-        }
-    }
-
-    fn clear(&mut self) {
-        self.lane_states.clear();
-        self.lane_colors.clear();
-        self.parent_to_lanes.clear();
-        self.commits.clear();
-        self.lines.clear();
-        self.active_commit_lines.clear();
-        self.active_commit_lines_by_parent.clear();
-        self.next_color = BranchColor(0);
-        self.max_commit_count = AllCommitCount::NotLoaded;
-        self.max_lanes = 0;
-    }
-
-    fn first_empty_lane_idx(&mut self) -> ActiveLaneIdx {
-        self.lane_states
-            .iter()
-            .position(LaneState::is_empty)
-            .unwrap_or_else(|| {
-                self.lane_states.push(LaneState::Empty);
-                self.lane_states.len() - 1
-            })
-    }
-
-    fn get_lane_color(&mut self, lane_idx: ActiveLaneIdx) -> BranchColor {
-        let accent_colors_count = self.accent_colors_count;
-        *self.lane_colors.entry(lane_idx).or_insert_with(|| {
-            let color_idx = self.next_color;
-            self.next_color = BranchColor((self.next_color.0 + 1) % accent_colors_count as u8);
-            color_idx
-        })
-    }
-
-    fn add_commits(&mut self, commits: &[Arc<InitialGraphCommitData>]) {
-        self.commits.reserve(commits.len());
-        self.lines.reserve(commits.len() / 2);
-
-        for commit in commits.iter() {
-            let commit_row = self.commits.len();
-
-            let commit_lane = self
-                .parent_to_lanes
-                .get(&commit.sha)
-                .and_then(|lanes| lanes.iter().min().copied());
-
-            let commit_lane = commit_lane.unwrap_or_else(|| self.first_empty_lane_idx());
-
-            let commit_color = self.get_lane_color(commit_lane);
-
-            if let Some(lanes) = self.parent_to_lanes.remove(&commit.sha) {
-                for lane_column in lanes {
-                    let state = &mut self.lane_states[lane_column];
-
-                    if let LaneState::Active {
-                        starting_row,
-                        segments,
-                        ..
-                    } = state
-                    {
-                        if let Some(CommitLineSegment::Curve {
-                            to_column,
-                            curve_kind: CurveKind::Merge,
-                            ..
-                        }) = segments.first_mut()
-                        {
-                            let curve_row = *starting_row + 1;
-                            let would_overlap =
-                                if lane_column != commit_lane && curve_row < commit_row {
-                                    self.commits[curve_row..commit_row]
-                                        .iter()
-                                        .any(|c| c.lane == commit_lane)
-                                } else {
-                                    false
-                                };
-
-                            if would_overlap {
-                                *to_column = lane_column;
-                            }
-                        }
-                    }
-
-                    if let Some(commit_line) =
-                        state.to_commit_lines(commit_row, lane_column, commit_lane, commit_color)
-                    {
-                        self.lines.push(Rc::new(commit_line));
-                    }
-                }
-            }
-
-            commit
-                .parents
-                .iter()
-                .enumerate()
-                .for_each(|(parent_idx, parent)| {
-                    if parent_idx == 0 {
-                        self.lane_states[commit_lane] = LaneState::Active {
-                            parent: *parent,
-                            child: commit.sha,
-                            color: Some(commit_color),
-                            starting_col: commit_lane,
-                            starting_row: commit_row,
-                            destination_column: None,
-                            segments: smallvec![CommitLineSegment::Straight { to_row: usize::MAX }],
-                        };
-
-                        self.parent_to_lanes
-                            .entry(*parent)
-                            .or_default()
-                            .push(commit_lane);
-                    } else {
-                        let new_lane = self.first_empty_lane_idx();
-
-                        self.lane_states[new_lane] = LaneState::Active {
-                            parent: *parent,
-                            child: commit.sha,
-                            color: None,
-                            starting_col: commit_lane,
-                            starting_row: commit_row,
-                            destination_column: None,
-                            segments: smallvec![CommitLineSegment::Curve {
-                                to_column: usize::MAX,
-                                on_row: usize::MAX,
-                                curve_kind: CurveKind::Merge,
-                            },],
-                        };
-
-                        self.parent_to_lanes
-                            .entry(*parent)
-                            .or_default()
-                            .push(new_lane);
-                    }
-                });
-
-            self.max_lanes = self.max_lanes.max(self.lane_states.len());
-
-            self.commits.push(Rc::new(CommitEntry {
-                data: commit.clone(),
-                lane: commit_lane,
-                color_idx: commit_color.0 as usize,
-            }));
-        }
-
-        self.max_commit_count = AllCommitCount::Loading(self.commits.len());
-    }
-}
-
 pub fn init(cx: &mut App) {
     workspace::register_serializable_item::<GitGraph>(cx);
 
@@ -1258,89 +837,9 @@ pub fn open_or_reuse_graph(
 }
 
 fn lane_center_x(bounds: Bounds<Pixels>, lane: f32) -> Pixels {
-    bounds.origin.x + LEFT_PADDING + lane * LANE_WIDTH + LANE_WIDTH / 2.0
+    crate::graph_layout::lane_center_x(bounds, lane, LEFT_PADDING, LANE_WIDTH)
 }
 
-fn to_row_center(
-    to_row: usize,
-    row_height: Pixels,
-    scroll_offset: Pixels,
-    bounds: Bounds<Pixels>,
-) -> Pixels {
-    bounds.origin.y + to_row as f32 * row_height + row_height / 2.0 - scroll_offset
-}
-
-fn fill_circle(
-    center_x: Pixels,
-    center_y: Pixels,
-    radius: Pixels,
-    color: Hsla,
-    window: &mut Window,
-) {
-    let mut builder = PathBuilder::fill();
-
-    // Start at the rightmost point of the circle
-    builder.move_to(point(center_x + radius, center_y));
-
-    // Draw the circle using two arc_to calls (top half, then bottom half)
-    builder.arc_to(
-        point(radius, radius),
-        px(0.),
-        false,
-        true,
-        point(center_x - radius, center_y),
-    );
-    builder.arc_to(
-        point(radius, radius),
-        px(0.),
-        false,
-        true,
-        point(center_x + radius, center_y),
-    );
-    builder.close();
-
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
-    }
-}
-
-/// Paints a horizontal dashed line between two x positions at a given y, used
-/// to connect a branch/tag ref label in the gutter to its commit node.
-fn paint_dashed_connector(
-    from_x: Pixels,
-    to_x: Pixels,
-    y: Pixels,
-    color: Hsla,
-    window: &mut Window,
-) {
-    const DASH: f32 = 4.0;
-    const GAP: f32 = 3.0;
-    const THICKNESS: f32 = 1.0;
-
-    let (start, end) = if from_x <= to_x {
-        (from_x, to_x)
-    } else {
-        (to_x, from_x)
-    };
-
-    let mut x = start;
-    while x < end {
-        let segment_end = (x + px(DASH)).min(end);
-        let dash_bounds = Bounds::new(
-            point(x, y - px(THICKNESS / 2.0)),
-            gpui::Size {
-                width: segment_end - x,
-                height: px(THICKNESS),
-            },
-        );
-        window.paint_quad(gpui::fill(dash_bounds, color));
-        x = segment_end + px(GAP);
-    }
-}
-
-/// Draws a commit node: a background-colored "halo" ring that masks any
-/// connector lines passing through the lane, an outer ring in the branch
-/// color, and a lighter center so the node reads as a clear, distinct point.
 fn draw_commit_circle(
     center_x: Pixels,
     center_y: Pixels,
@@ -1348,23 +847,13 @@ fn draw_commit_circle(
     background: Hsla,
     window: &mut Window,
 ) {
-    // Halo: clears space around the node so crossing lines don't touch it.
-    fill_circle(
+    crate::graph_layout::draw_commit_circle(
         center_x,
         center_y,
-        COMMIT_CIRCLE_RADIUS + COMMIT_CIRCLE_HALO_WIDTH,
-        background,
-        window,
-    );
-
-    // Outer ring in the branch color.
-    fill_circle(center_x, center_y, COMMIT_CIRCLE_RADIUS, color, window);
-
-    // Inner fill makes the node read as a ring rather than a solid dot.
-    fill_circle(
-        center_x,
-        center_y,
-        (COMMIT_CIRCLE_RADIUS - COMMIT_CIRCLE_STROKE_WIDTH).max(px(0.)),
+        COMMIT_CIRCLE_RADIUS,
+        COMMIT_CIRCLE_STROKE_WIDTH,
+        COMMIT_CIRCLE_HALO_WIDTH,
+        color,
         background,
         window,
     );
@@ -5474,7 +4963,7 @@ mod tests {
     use collections::{HashMap, HashSet};
     use fs::FakeFs;
     use git::Oid;
-    use git::repository::{CommitData, InitialGraphCommitData};
+    use git::repository::CommitData;
     use gpui::{TestAppContext, UpdateGlobal};
     use project::git_store::{GitStoreEvent, RepositoryEvent};
     use project::{
@@ -5483,7 +4972,10 @@ mod tests {
     use rand::prelude::*;
     use serde_json::json;
     use settings::{SettingsStore, ThemeSettingsContent};
-    use smallvec::{SmallVec, smallvec};
+    #[cfg(test)]
+use git::repository::InitialGraphCommitData;
+#[cfg(test)]
+use smallvec::{SmallVec, smallvec};
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 

@@ -14,10 +14,10 @@ use gpui::{
     px,
 };
 use serde::{Deserialize, Serialize};
-use settings::{Settings, SettingsStore, TerminalDockPosition};
+use settings::{PanelButtonsLocation, Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
-    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
+    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tab, Tooltip, prelude::*,
     right_click_menu,
 };
 use util::ResultExt as _;
@@ -919,6 +919,12 @@ impl Dock {
         self.panel_entries.len()
     }
 
+    pub fn has_displayable_panels(&self, window: &Window, cx: &App) -> bool {
+        self.panel_entries
+            .iter()
+            .any(|entry| entry.panel.enabled(cx) && entry.panel.icon(window, cx).is_some())
+    }
+
     pub fn activate_panel(&mut self, panel_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if Some(panel_ix) != self.active_panel_index {
             self.restoration.discard_pending();
@@ -1259,11 +1265,319 @@ impl Dock {
     }
 }
 
+fn top_activity_bar_order(name: &str) -> u8 {
+    match name {
+        "Project Panel" => 0,
+        "GitPanel" => 1,
+        "Outline Panel" => 2,
+        _ => 3,
+    }
+}
+
+fn build_panel_context_menu(
+    panel: Arc<dyn PanelHandle>,
+    dock_position: DockPosition,
+    supports_flexible: bool,
+    currently_flexible: bool,
+    dock_for_menu: Entity<Dock>,
+    workspace_for_menu: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    const POSITIONS: [DockPosition; 3] = [
+        DockPosition::Left,
+        DockPosition::Right,
+        DockPosition::Bottom,
+    ];
+
+    let panel_hide = panel.hide_button_setting(cx);
+    ContextMenu::build(window, cx, |mut menu, _, cx| {
+        let mut has_position_entries = false;
+        for position in POSITIONS {
+            if panel.position_is_valid(position, cx) {
+                let is_current = position == dock_position;
+                let panel = panel.clone();
+                menu = menu.toggleable_entry(
+                    {
+                        let __zed_i18n_arg_0 = format!("{}", position.label());
+                        localization::format_message(
+                            "Dock {}",
+                            &[("0", __zed_i18n_arg_0)],
+                        )
+                    },
+                    is_current,
+                    IconPosition::Start,
+                    None,
+                    move |window, cx| {
+                        if !is_current {
+                            panel.set_position(position, window, cx);
+                        }
+                    },
+                );
+                has_position_entries = true;
+            }
+        }
+        if supports_flexible {
+            if has_position_entries {
+                menu = menu.separator();
+            }
+            let panel_for_flex = panel.clone();
+            let dock_for_flex = dock_for_menu.clone();
+            let workspace_for_flex = workspace_for_menu.clone();
+            menu = menu.toggleable_entry(
+                localization::localized_str!("Flex Width"),
+                currently_flexible,
+                IconPosition::Start,
+                None,
+                move |window, cx| {
+                    if !currently_flexible {
+                        if let Some(ws) = workspace_for_flex.upgrade() {
+                            ws.update(cx, |workspace, cx| {
+                                workspace.toggle_dock_panel_flexible_size(
+                                    &dock_for_flex,
+                                    panel_for_flex.as_ref(),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                },
+            );
+            let panel_for_fixed = panel.clone();
+            let dock_for_fixed = dock_for_menu.clone();
+            let workspace_for_fixed = workspace_for_menu.clone();
+            menu = menu.toggleable_entry(
+                localization::localized_str!("Fixed Width"),
+                !currently_flexible,
+                IconPosition::Start,
+                None,
+                move |window, cx| {
+                    if currently_flexible {
+                        if let Some(ws) = workspace_for_fixed.upgrade() {
+                            ws.update(cx, |workspace, cx| {
+                                workspace.toggle_dock_panel_flexible_size(
+                                    &dock_for_fixed,
+                                    panel_for_fixed.as_ref(),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                },
+            );
+        }
+        if let Some(hide) = panel_hide {
+            menu = crate::status_bar::add_hide_button_entry(menu.separator(), hide);
+        }
+        menu
+    })
+}
+
+impl Dock {
+    fn render_top_activity_bar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let active_index = self.active_panel_index;
+        let is_open = self.is_open;
+        let dock_position = self.position;
+        let dock_entity = cx.entity();
+        let workspace = self.workspace.clone();
+
+        let mut ordered_entries: Vec<(usize, &PanelEntry)> =
+            self.panel_entries.iter().enumerate().collect();
+        ordered_entries.sort_by_key(|(i, entry)| {
+            (top_activity_bar_order(entry.panel.persistent_name()), *i)
+        });
+
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        let mut search_inserted = false;
+        let make_search_button = || {
+            div()
+                .id("top-activity-btn-project-search")
+                .relative()
+                .h_full()
+                .px_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .p_1()
+                        .rounded_sm()
+                        .hover(|s| s.bg(cx.theme().colors().element_hover))
+                        .child(
+                            Icon::new(IconName::MagnifyingGlass)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::pane::DeploySearch::default()), cx);
+                })
+                .tooltip(|_window, cx| {
+                    Tooltip::for_action(
+                        localization::localized_str!("Project Search"),
+                        &crate::pane::DeploySearch::default(),
+                        cx,
+                    )
+                })
+                .into_any_element()
+        };
+
+        for (i, entry) in ordered_entries {
+            let Some(icon) = entry.panel.icon(window, cx) else {
+                continue;
+            };
+            let Some(icon_tooltip) = entry
+                .panel
+                .icon_tooltip(window, cx)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("can't render a panel button without an icon tooltip")
+                })
+                .log_err()
+            else {
+                continue;
+            };
+            let name = entry.panel.persistent_name();
+            if !search_inserted && top_activity_bar_order(name) > 0 {
+                buttons.push(make_search_button());
+                search_inserted = true;
+            }
+            let panel = entry.panel.clone();
+            let supports_flexible = panel.supports_flexible_size(cx);
+            let currently_flexible = panel.has_flexible_size(window, cx);
+            let dock_for_menu = dock_entity.clone();
+            let workspace_for_menu = workspace.clone();
+
+            let is_active_button = Some(i) == active_index && is_open;
+            let (action, tooltip) = if is_active_button {
+                let action = self.toggle_action();
+                let tooltip: SharedString = {
+                    let __zed_i18n_arg_0 = format!("{}", self.position.label());
+                    localization::format_message(
+                        "Close {} Dock",
+                        &[("0", __zed_i18n_arg_0)],
+                    )
+                }
+                .into();
+                (action, tooltip)
+            } else {
+                let action = entry.panel.toggle_action(window, cx);
+                (action, icon_tooltip.into())
+            };
+
+            let focus_handle = self.panel_button_focus_handle(window, cx);
+            let icon_label = entry.panel.icon_label(window, cx);
+            let count = icon_label
+                .and_then(|label| label.parse::<usize>().ok())
+                .filter(|count| *count > 0);
+
+            buttons.push(
+                right_click_menu(SharedString::from(format!("top-activity-menu-{name}")))
+                    .menu(move |window, cx| {
+                        build_panel_context_menu(
+                            panel.clone(),
+                            dock_position,
+                            supports_flexible,
+                            currently_flexible,
+                            dock_for_menu.clone(),
+                            workspace_for_menu.clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                    .anchor(Anchor::TopLeft)
+                    .attach(Anchor::BottomLeft)
+                    .trigger(move |is_menu_active, _window, cx| {
+                        let icon_color = if is_active_button {
+                            Color::Accent
+                        } else {
+                            Color::Muted
+                        };
+
+                        div()
+                            .id(SharedString::from(format!(
+                                "top-activity-btn-{name}-{}",
+                                is_active_button as u64
+                            )))
+                            .relative()
+                            .h_full()
+                            .px_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(is_active_button, |this| {
+                                this.border_b_2()
+                                    .border_color(cx.theme().colors().border_focused)
+                            })
+                            .child(
+                                div()
+                                    .p_1()
+                                    .rounded_sm()
+                                    .hover(|s| s.bg(cx.theme().colors().element_hover))
+                                    .child(
+                                        Icon::new(icon)
+                                            .size(IconSize::Small)
+                                            .color(icon_color),
+                                    ),
+                            )
+                            .when_some(count, |this, count| {
+                                this.child(CountBadge::new(count))
+                            })
+                            .on_click({
+                                let action = action.boxed_clone();
+                                move |_, window, cx| {
+                                    window.focus(&focus_handle, cx);
+                                    window.dispatch_action(action.boxed_clone(), cx);
+                                }
+                            })
+                            .when(!is_menu_active, |this| {
+                                this.tooltip(move |_window, cx| {
+                                    Tooltip::for_action(tooltip.clone(), &*action, cx)
+                                })
+                            })
+                    })
+                    .into_any_element(),
+            );
+        }
+        if !search_inserted {
+            buttons.push(make_search_button());
+        }
+
+        h_flex()
+            .id("left-top-activity-bar")
+            .h(Tab::container_height(cx))
+            .w_full()
+            .px_1p5()
+            .gap_1()
+            .items_center()
+            .flex_shrink_0()
+            .bg(cx.theme().colors().tab_bar_background)
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .children(buttons)
+    }
+}
+
 impl Render for Dock {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dispatch_context = Self::dispatch_context(cx);
         if let Some(entry) = self.visible_entry() {
             let position = self.position;
+            let show_top_activity_bar = position == DockPosition::Left
+                && WorkspaceSettings::get_global(cx).panel_buttons_location
+                    == PanelButtonsLocation::Top;
+            let top_activity_bar = if show_top_activity_bar {
+                Some(self.render_top_activity_bar(window, cx))
+            } else {
+                None
+            };
             let create_resize_handle = || {
                 let handle = div()
                     .id("resize-handle")
@@ -1332,22 +1646,35 @@ impl Render for Dock {
                 .bg(cx.theme().colors().panel_background)
                 .border_color(cx.theme().colors().border)
                 .overflow_hidden()
-                .map(|this| match self.position().axis() {
-                    // Width and height are always set on the workspace wrapper in
-                    // render_dock, so fill whatever space the wrapper provides.
-                    Axis::Horizontal => this.w_full().h_full().flex_row(),
-                    Axis::Vertical => this.h_full().w_full().flex_col(),
+                .map(|this| {
+                    if show_top_activity_bar {
+                        this.w_full().h_full().flex_col()
+                    } else {
+                        match self.position().axis() {
+                            // Width and height are always set on the workspace wrapper in
+                            // render_dock, so fill whatever space the wrapper provides.
+                            Axis::Horizontal => this.w_full().h_full().flex_row(),
+                            Axis::Vertical => this.h_full().w_full().flex_col(),
+                        }
+                    }
                 })
                 .map(|this| match self.position() {
                     DockPosition::Left => this.border_r_1(),
                     DockPosition::Right => this.border_l_1(),
                     DockPosition::Bottom => this.border_t_1(),
                 })
+                .children(top_activity_bar)
                 .child(
                     div()
-                        .map(|this| match self.position().axis() {
-                            Axis::Horizontal => this.w_full().h_full(),
-                            Axis::Vertical => this.h_full().w_full(),
+                        .map(|this| {
+                            if show_top_activity_bar {
+                                this.w_full().flex_1().min_h_0()
+                            } else {
+                                match self.position().axis() {
+                                    Axis::Horizontal => this.w_full().h_full(),
+                                    Axis::Vertical => this.h_full().w_full(),
+                                }
+                            }
                         })
                         .child(
                             entry
@@ -1385,6 +1712,10 @@ impl Render for PanelButtons {
         let active_index = dock.active_panel_index;
         let is_open = dock.is_open;
         let dock_position = dock.position;
+
+        if WorkspaceSettings::get_global(cx).panel_buttons_location == PanelButtonsLocation::Top {
+            return h_flex().into_any_element();
+        }
 
         let (menu_anchor, menu_attach) = match dock.position {
             DockPosition::Left => (Anchor::BottomLeft, Anchor::TopLeft),
@@ -1441,100 +1772,16 @@ impl Render for PanelButtons {
                 Some(
                     right_click_menu(name)
                         .menu(move |window, cx| {
-                            const POSITIONS: [DockPosition; 3] = [
-                                DockPosition::Left,
-                                DockPosition::Right,
-                                DockPosition::Bottom,
-                            ];
-
-                            let panel_hide = panel.hide_button_setting(cx);
-                            ContextMenu::build(window, cx, |mut menu, _, cx| {
-                                let mut has_position_entries = false;
-                                for position in POSITIONS {
-                                    if panel.position_is_valid(position, cx) {
-                                        let is_current = position == dock_position;
-                                        let panel = panel.clone();
-                                        menu = menu.toggleable_entry(
-                                            {
-        let __zed_i18n_arg_0 = format!("{}", position.label());
-        localization::format_message(
-            "Dock {}",
-            &[
-                ("0", __zed_i18n_arg_0)
-            ],
-        )
-    },
-                                            is_current,
-                                            IconPosition::Start,
-                                            None,
-                                            move |window, cx| {
-                                                if !is_current {
-                                                    panel.set_position(position, window, cx);
-                                                }
-                                            },
-                                        );
-                                        has_position_entries = true;
-                                    }
-                                }
-                                if supports_flexible {
-                                    if has_position_entries {
-                                        menu = menu.separator();
-                                    }
-                                    let panel_for_flex = panel.clone();
-                                    let dock_for_flex = dock_for_menu.clone();
-                                    let workspace_for_flex = workspace_for_menu.clone();
-                                    menu = menu.toggleable_entry(
-                                        localization::localized_str!("Flex Width"),
-                                        currently_flexible,
-                                        IconPosition::Start,
-                                        None,
-                                        move |window, cx| {
-                                            if !currently_flexible {
-                                                if let Some(ws) = workspace_for_flex.upgrade() {
-                                                    ws.update(cx, |workspace, cx| {
-                                                        workspace.toggle_dock_panel_flexible_size(
-                                                            &dock_for_flex,
-                                                            panel_for_flex.as_ref(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                            }
-                                        },
-                                    );
-                                    let panel_for_fixed = panel.clone();
-                                    let dock_for_fixed = dock_for_menu.clone();
-                                    let workspace_for_fixed = workspace_for_menu.clone();
-                                    menu = menu.toggleable_entry(
-                                        localization::localized_str!("Fixed Width"),
-                                        !currently_flexible,
-                                        IconPosition::Start,
-                                        None,
-                                        move |window, cx| {
-                                            if currently_flexible {
-                                                if let Some(ws) = workspace_for_fixed.upgrade() {
-                                                    ws.update(cx, |workspace, cx| {
-                                                        workspace.toggle_dock_panel_flexible_size(
-                                                            &dock_for_fixed,
-                                                            panel_for_fixed.as_ref(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                            }
-                                        },
-                                    );
-                                }
-                                if let Some(hide) = panel_hide {
-                                    menu = crate::status_bar::add_hide_button_entry(
-                                        menu.separator(),
-                                        hide,
-                                    );
-                                }
-                                menu
-                            })
+                            build_panel_context_menu(
+                                panel.clone(),
+                                dock_position,
+                                supports_flexible,
+                                currently_flexible,
+                                dock_for_menu.clone(),
+                                workspace_for_menu.clone(),
+                                window,
+                                cx,
+                            )
                         })
                         .anchor(menu_anchor)
                         .attach(menu_attach)
@@ -1589,6 +1836,7 @@ impl Render for PanelButtons {
             .when(has_buttons && dock.position == DockPosition::Left, |this| {
                 this.child(Divider::vertical().color(DividerColor::Border))
             })
+            .into_any_element()
     }
 }
 

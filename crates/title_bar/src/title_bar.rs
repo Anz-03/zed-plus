@@ -55,8 +55,8 @@ use ui::{
 use update_version::UpdateVersion;
 use util::ResultExt;
 use workspace::{
-    AccessibleMode, MultiWorkspace, ToggleWorktreeSecurity, Workspace,
-    notifications::{NotifyResultExt, NotifyTaskExt as _},
+    AccessibleMode, MultiWorkspace, ToggleBottomDock, ToggleLeftDock, ToggleRightDock,
+    ToggleWorktreeSecurity, Workspace, notifications::{NotifyResultExt, NotifyTaskExt as _},
 };
 
 use zed_actions::OpenRemote;
@@ -402,6 +402,7 @@ impl Render for TitleBar {
                 .child(self.render_call_controls(window, cx))
                 .children(self.render_connection_status(status, cx))
                 .child(self.update_version.clone())
+                .child(self.render_dock_toggle_buttons(window, cx))
                 .when(
                     user.is_none()
                         && is_signed_out_or_auth_error
@@ -500,6 +501,10 @@ impl TitleBar {
                 cx.notify()
             }),
         );
+        subscriptions.push(cx.observe(workspace.left_dock(), |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(workspace.bottom_dock(), |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(workspace.right_dock(), |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe_global::<SettingsStore>(|_, cx| cx.notify()));
 
         subscriptions.push(cx.observe(&active_call, |this, _, cx| this.active_call_changed(cx)));
         subscriptions.push(
@@ -1279,6 +1284,94 @@ impl TitleBar {
             }
             _ => None,
         }
+    }
+
+    fn render_dock_toggle_buttons(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (
+            left_open,
+            left_has_panels,
+            bottom_open,
+            bottom_has_panels,
+            right_open,
+            right_has_panels,
+        ) = self
+            .workspace
+            .upgrade()
+            .map(|workspace| {
+                let ws = workspace.read(cx);
+                let left = ws.left_dock().read(cx);
+                let bottom = ws.bottom_dock().read(cx);
+                let right = ws.right_dock().read(cx);
+                (
+                    left.is_open(),
+                    left.has_displayable_panels(window, cx),
+                    bottom.is_open(),
+                    bottom.has_displayable_panels(window, cx),
+                    right.is_open(),
+                    right.has_displayable_panels(window, cx),
+                )
+            })
+            .unwrap_or((false, false, false, false, false, false));
+
+        let dock_button = |id: &'static str,
+                           icon: IconName,
+                           is_open: bool,
+                           tooltip: &'static str,
+                           action: Box<dyn Action>| {
+            IconButton::new(id, icon)
+                .icon_size(IconSize::Small)
+                .toggle_state(is_open)
+                .on_click({
+                    let action = action.boxed_clone();
+                    move |_, window, cx| {
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    }
+                })
+                .tooltip(move |_window, cx| Tooltip::for_action(tooltip, &*action, cx))
+        };
+
+        h_flex()
+            .gap_0p5()
+            .items_center()
+            .when(left_has_panels, |this| {
+                this.child(dock_button(
+                    "title-bar-toggle-left-dock",
+                    if left_open {
+                        IconName::ThreadsSidebarLeftOpen
+                    } else {
+                        IconName::ThreadsSidebarLeftClosed
+                    },
+                    left_open,
+                    localization::localized_str!("Toggle Left Dock"),
+                    ToggleLeftDock.boxed_clone(),
+                ))
+            })
+            .when(bottom_has_panels, |this| {
+                this.child(dock_button(
+                    "title-bar-toggle-bottom-dock",
+                    IconName::Terminal,
+                    bottom_open,
+                    localization::localized_str!("Toggle Bottom Dock"),
+                    ToggleBottomDock.boxed_clone(),
+                ))
+            })
+            .when(right_has_panels, |this| {
+                this.child(dock_button(
+                    "title-bar-toggle-right-dock",
+                    if right_open {
+                        IconName::ThreadsSidebarRightOpen
+                    } else {
+                        IconName::ThreadsSidebarRightClosed
+                    },
+                    right_open,
+                    localization::localized_str!("Toggle Right Dock"),
+                    ToggleRightDock.boxed_clone(),
+                ))
+            })
     }
 
     pub fn render_sign_in_button(&mut self, _: &mut Context<Self>) -> Button {

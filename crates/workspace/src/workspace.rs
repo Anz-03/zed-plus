@@ -2058,9 +2058,13 @@ impl Workspace {
             .map(|mw| mw.downgrade());
         let status_bar = cx.new(|cx| {
             let mut status_bar = StatusBar::new(&center_pane, multi_workspace.clone(), window, cx);
-            status_bar.add_left_item(left_dock_buttons, window, cx);
-            status_bar.add_right_item(right_dock_buttons, window, cx);
-            status_bar.add_right_item(bottom_dock_buttons, window, cx);
+            if WorkspaceSettings::get_global(cx).panel_buttons_location
+                == settings::PanelButtonsLocation::Bottom
+            {
+                status_bar.add_left_item(left_dock_buttons, window, cx);
+                status_bar.add_right_item(right_dock_buttons, window, cx);
+                status_bar.add_right_item(bottom_dock_buttons, window, cx);
+            }
             status_bar
         });
 
@@ -21532,6 +21536,14 @@ mod tests {
     #[gpui::test]
     async fn test_panel_buttons_work_while_dock_is_zoomed(cx: &mut gpui::TestAppContext) {
         init_test(cx);
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.panel_buttons_location =
+                        Some(settings::PanelButtonsLocation::Bottom);
+                });
+            });
+        });
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
         // Workspace actions are registered on the `MultiWorkspace` root, so a bare `Workspace`
