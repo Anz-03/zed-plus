@@ -1,3 +1,14 @@
+# Zed+ (Unofficial Community Fork of Zed)
+
+> **Notice:** This is an unofficial personal/community fork of [Zed](https://github.com/zed-industries/zed) (based on stable release `v1.32.0`, modified 2026-12), not affiliated with or endorsed by Zed Industries, Inc. Licensed under **GPL-3.0-or-later** (see [`LICENSE-GPL`](./LICENSE-GPL) and [`LICENSE-APACHE`](./LICENSE-APACHE)).
+>
+> **Key Modifications & Credits:**
+> - **Multi-Repository & Nested `.gitignore` Git Panel**: Ported from [`@jadsonbr/zed`](https://github.com/jadsonbr/zed) (`feat/multi-repository-git-panel`, Discussion #52191), with added `file_scan_exclusions` protection, clean-repo default collapse, and simultaneous multi-repo History expansion.
+> - **WebRTC / LiveKit Stripped (macOS)**: Replaced with built-in mock client and no-op echo canceller for smaller binaries and zero WebRTC dependency.
+> - **Universal Runtime Localization (`zh-CN` & 14 locales)**: Integrated via [`LI-NA/zed-i18n`](https://github.com/LI-NA/zed-i18n).
+
+---
+
 # Zed
 
 [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
