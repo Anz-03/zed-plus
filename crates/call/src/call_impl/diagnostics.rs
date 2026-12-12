@@ -235,7 +235,7 @@ impl Serialize for ConnectionQualityDTO {
     }
 }
 
-#[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
+#[cfg_attr(any(test, feature = "test-support", target_os = "macos"), allow(dead_code))]
 struct TrackContext {
     participant_id: String,
     participant_name: String,
@@ -250,7 +250,7 @@ struct PollResult {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
+#[cfg_attr(any(test, feature = "test-support", target_os = "macos"), allow(dead_code))]
 struct InboundCounters {
     packets_received: u64,
     packets_lost: i64,
@@ -310,7 +310,8 @@ fn compute_network_stats(stats: &livekit_client::SessionStats) -> ComputedNetwor
         test,
         feature = "test-support",
         all(target_os = "windows", target_env = "gnu"),
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "macos"
     )
 ))]
 fn compute_remote_audio_stats(
@@ -330,7 +331,8 @@ fn compute_remote_audio_stats(
         test,
         feature = "test-support",
         all(target_os = "windows", target_env = "gnu"),
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "macos"
     ))
 ))]
 fn compute_remote_audio_stats(
@@ -463,7 +465,8 @@ fn compute_remote_audio_stats(
         test,
         feature = "test-support",
         all(target_os = "windows", target_env = "gnu"),
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "macos"
     )
 ))]
 fn extract_metrics(
@@ -481,7 +484,8 @@ fn extract_metrics(
         test,
         feature = "test-support",
         all(target_os = "windows", target_env = "gnu"),
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "macos"
     ))
 ))]
 fn extract_metrics(
