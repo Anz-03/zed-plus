@@ -1427,6 +1427,9 @@ pub struct GitPanel {
     repository_section_entries: HashMap<RepositoryId, RepositorySectionEntries>,
     repository_list_scroll_handle: ScrollHandle,
     repository_entry_scroll_handles: HashMap<RepositoryId, UniformListScrollHandle>,
+    repository_commit_histories: HashMap<RepositoryId, CommitHistory>,
+    repository_commit_history_scroll_handles: HashMap<RepositoryId, UniformListScrollHandle>,
+    _repository_history_subscriptions: HashMap<RepositoryId, Vec<Subscription>>,
     multi_repository_selection: Option<MultiRepositorySelection>,
 
 }
@@ -1692,6 +1695,12 @@ impl GitPanel {
             })
             .collect();
         let repository_entry_scroll_handles = project
+            .read(cx)
+            .repositories(cx)
+            .keys()
+            .map(|repository_id| (*repository_id, UniformListScrollHandle::new()))
+            .collect();
+        let repository_commit_history_scroll_handles = project
             .read(cx)
             .repositories(cx)
             .keys()
@@ -1991,6 +2000,9 @@ impl GitPanel {
                 repository_section_entries,
                 repository_list_scroll_handle: ScrollHandle::new(),
                 repository_entry_scroll_handles,
+                repository_commit_histories: HashMap::default(),
+                repository_commit_history_scroll_handles,
+                _repository_history_subscriptions: HashMap::default(),
                 multi_repository_selection: None,
             };
 
@@ -6452,7 +6464,12 @@ impl GitPanel {
             self.reset_git_access();
             self._repo_subscriptions.clear();
             if self.active_tab == GitPanelTab::History {
-                self.set_commit_history(CommitHistory::Loading, cx);
+                let cached_history = new_active_repository
+                    .as_ref()
+                    .and_then(|repo| self.repository_commit_histories.get(&repo.read(cx).id))
+                    .cloned()
+                    .unwrap_or(CommitHistory::Loading);
+                self.set_commit_history(cached_history, cx);
             }
             if let Some(repository) = new_active_repository.as_ref() {
                 let repo_count = self.project.read(cx).repositories(cx).len();
@@ -8526,12 +8543,44 @@ impl GitPanel {
     }
 
     fn render_history_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().flex_1().size_full().overflow_hidden().map(|this| {
-            let has_repo = self.active_repository.is_some();
-            match &self.commit_history {
-                _ if !has_repo => {
-                    this.child(Self::render_history_placeholder(localization::localized_str!("No repository found")))
+        if let Some(active_repository) = self.active_repository.clone() {
+            self.render_history_tab_for_repository(active_repository, window, cx)
+                .into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .size_full()
+                .overflow_hidden()
+                .child(Self::render_history_placeholder(
+                    localization::localized_str!("No repository found"),
+                ))
+                .into_any_element()
+        }
+    }
+
+    fn render_history_tab_for_repository(
+        &self,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_active_repo = self
+            .active_repository
+            .as_ref()
+            .is_some_and(|active_repository| active_repository == &repository);
+        let repository_id = repository.read(cx).id;
+        let commit_history = self
+            .repository_commit_histories
+            .get(&repository_id)
+            .unwrap_or_else(|| {
+                if is_active_repo {
+                    &self.commit_history
+                } else {
+                    &CommitHistory::Loading
                 }
+            });
+        v_flex().flex_1().size_full().overflow_hidden().map(|this| {
+            match commit_history {
                 CommitHistory::Error(_) => this.child(Self::render_history_placeholder(
                     localization::localized_str!("Failed to load commit history"),
                 )),
@@ -8541,10 +8590,25 @@ impl GitPanel {
                 CommitHistory::Loaded(entries) if entries.is_empty() => {
                     this.child(Self::render_history_placeholder(localization::localized_str!("No commits yet")))
                 }
-                CommitHistory::Loaded(_) => match self.render_commit_history(window, cx) {
-                    Some(history) => this.child(history),
-                    None => this.child(Self::render_history_placeholder(localization::localized_str!("Failed to load commits"))),
-                },
+                CommitHistory::Loaded(entries) => {
+                    let scroll_handle = if is_active_repo
+                        && self.project.read(cx).repositories(cx).len() <= 1
+                    {
+                        self.commit_history_scroll_handle.clone()
+                    } else {
+                        self.repository_commit_history_scroll_handles
+                            .get(&repository_id)
+                            .cloned()
+                            .unwrap_or_else(|| self.commit_history_scroll_handle.clone())
+                    };
+                    this.child(self.render_commit_history_for_repository(
+                        repository.clone(),
+                        entries.clone(),
+                        scroll_handle,
+                        window,
+                        cx,
+                    ))
+                }
             }
         })
     }
@@ -8560,6 +8624,28 @@ impl GitPanel {
         match &self.commit_history {
             CommitHistory::Loaded(entries) => entries,
             CommitHistory::Loading | CommitHistory::Error(_) => &[],
+        }
+    }
+
+    fn repository_commit_history_entries(
+        &self,
+        repository: &Entity<Repository>,
+        cx: &App,
+    ) -> &[CommitHistoryEntry] {
+        let repository_id = repository.read(cx).id;
+        if let Some(history) = self.repository_commit_histories.get(&repository_id) {
+            match history {
+                CommitHistory::Loaded(entries) => entries,
+                CommitHistory::Loading | CommitHistory::Error(_) => &[],
+            }
+        } else if self
+            .active_repository
+            .as_ref()
+            .is_some_and(|active_repository| active_repository == repository)
+        {
+            self.commit_history_entries()
+        } else {
+            &[]
         }
     }
 
@@ -8646,17 +8732,19 @@ impl GitPanel {
         );
     }
 
-    fn deploy_history_context_menu(
+    fn deploy_history_context_menu_for_repository(
         &mut self,
+        repository: Entity<Repository>,
         position: Point<Pixels>,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(commit) = self.commit_history_entries().get(index).cloned() else {
-            return;
-        };
-        let Some(repository) = self.active_repository.as_ref() else {
+        let Some(commit) = self
+            .repository_commit_history_entries(&repository, cx)
+            .get(index)
+            .cloned()
+        else {
             return;
         };
         let context_menu = commit_context_menu(
@@ -8709,6 +8797,8 @@ impl GitPanel {
             GitPanelTab::Changes => {
                 self.set_commit_history(CommitHistory::Loading, cx);
                 self._repo_subscriptions.clear();
+                self._repository_history_subscriptions.clear();
+                self.repository_commit_histories.clear();
             }
         }
         cx.notify();
@@ -8736,56 +8826,92 @@ impl GitPanel {
     }
 
     fn load_commit_history(&mut self, cx: &mut Context<Self>) {
-        let Some(active_repository) = self.active_repository.clone() else {
-            return;
-        };
+        let repositories_to_load: Vec<Entity<Repository>> = self
+            .project
+            .read(cx)
+            .repositories(cx)
+            .values()
+            .filter(|repository| {
+                self.active_repository
+                    .as_ref()
+                    .is_some_and(|active| active == *repository)
+                    || self.repository_is_expanded(repository, cx)
+            })
+            .cloned()
+            .collect();
 
-        if self._repo_subscriptions.is_empty() {
-            self._repo_subscriptions.push(cx.subscribe(
-                &active_repository,
-                |this, _repo, event, cx| {
-                    if matches!(
-                        event,
-                        RepositoryEvent::GraphEvent(_, _) | RepositoryEvent::TagsChanged
-                    ) {
-                        if this.active_tab == GitPanelTab::History {
-                            this.fetch_commit_history_entries(cx);
-                        }
-                    }
-                },
-            ));
-            self._repo_subscriptions
-                .push(cx.observe(&active_repository, |_this, _repo, cx| {
-                    cx.notify();
-                }));
+        for repository in repositories_to_load {
+            self.load_repository_commit_history(repository, cx);
         }
-
-        self.fetch_commit_history_entries(cx);
     }
 
-    fn fetch_commit_history_entries(&mut self, cx: &mut Context<Self>) {
-        let Some(active_repository) = self.active_repository.clone() else {
-            return;
+    fn load_repository_commit_history(
+        &mut self,
+        repository: Entity<Repository>,
+        cx: &mut Context<Self>,
+    ) {
+        let repository_id = repository.read(cx).id;
+        self.repository_commit_history_scroll_handles
+            .entry(repository_id)
+            .or_insert_with(UniformListScrollHandle::new);
+
+        if !self._repository_history_subscriptions.contains_key(&repository_id) {
+            let graph_sub = cx.subscribe(&repository, |this, repo, event, cx| {
+                if matches!(
+                    event,
+                    RepositoryEvent::GraphEvent(_, _) | RepositoryEvent::TagsChanged
+                ) {
+                    if this.active_tab == GitPanelTab::History {
+                        this.fetch_repository_commit_history_entries(repo, cx);
+                    }
+                }
+            });
+            let observe_sub = cx.observe(&repository, |_this, _repo, cx| {
+                cx.notify();
+            });
+            self._repository_history_subscriptions
+                .insert(repository_id, vec![graph_sub, observe_sub]);
+        }
+
+        self.fetch_repository_commit_history_entries(repository, cx);
+    }
+
+    fn fetch_repository_commit_history_entries(
+        &mut self,
+        repository: Entity<Repository>,
+        cx: &mut Context<Self>,
+    ) {
+        let repository_id = repository.read(cx).id;
+        let commit_history = match Self::commit_history_log_source(&repository, cx) {
+            None => CommitHistory::Loaded(Rc::from([])),
+            Some(log_source) => {
+                let log_order = LogOrder::DateOrder;
+                let (entries, is_loading, error) = repository.update(cx, |repository, cx| {
+                    let response = repository.graph_data(log_source, log_order, 0..usize::MAX, cx);
+                    let entries: Rc<[CommitHistoryEntry]> = response
+                        .commits
+                        .iter()
+                        .map(CommitHistoryEntry::from)
+                        .collect();
+                    (entries, response.is_loading, response.error)
+                });
+                commit_history_from_response(entries, is_loading, error)
+            }
         };
 
-        let Some(log_source) = Self::commit_history_log_source(&active_repository, cx) else {
-            // No HEAD commit at all (unborn/empty repository).
-            self.set_commit_history(CommitHistory::Loaded(Rc::from([])), cx);
-            return;
-        };
-        let log_order = LogOrder::DateOrder;
+        let changed = self.repository_commit_histories.get(&repository_id) != Some(&commit_history);
+        self.repository_commit_histories
+            .insert(repository_id, commit_history.clone());
 
-        let (entries, is_loading, error) = active_repository.update(cx, |repository, cx| {
-            let response = repository.graph_data(log_source, log_order, 0..usize::MAX, cx);
-            let entries: Rc<[CommitHistoryEntry]> = response
-                .commits
-                .iter()
-                .map(CommitHistoryEntry::from)
-                .collect();
-            (entries, response.is_loading, response.error)
-        });
-
-        self.set_commit_history(commit_history_from_response(entries, is_loading, error), cx);
+        if self
+            .active_repository
+            .as_ref()
+            .is_some_and(|active_repository| active_repository == &repository)
+        {
+            self.set_commit_history(commit_history, cx);
+        } else if changed {
+            cx.notify();
+        }
     }
 
     fn set_commit_history(&mut self, commit_history: CommitHistory, cx: &mut Context<Self>) {
@@ -8817,9 +8943,11 @@ impl GitPanel {
         }
     }
 
-    fn git_remote(&self, cx: &mut App) -> Option<GitRemote> {
-        let repo = self.active_repository.as_ref()?;
-        let remote_url = repo.read(cx).default_remote_url()?;
+    fn git_remote_for_repository(
+        repository: &Entity<Repository>,
+        cx: &mut App,
+    ) -> Option<GitRemote> {
+        let remote_url = repository.read(cx).default_remote_url()?;
         let provider_registry = GitHostingProviderRegistry::default_global(cx);
         let (provider, parsed) = parse_git_remote_url(provider_registry, &remote_url)?;
         Some(GitRemote {
@@ -8829,33 +8957,38 @@ impl GitPanel {
         })
     }
 
-    fn render_commit_history(
+    fn render_commit_history_for_repository(
         &self,
+        repository: Entity<Repository>,
+        entries: Rc<[CommitHistoryEntry]>,
+        commit_history_scroll_handle: UniformListScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        let CommitHistory::Loaded(entries) = &self.commit_history else {
-            return None;
-        };
-        let entries = entries.clone();
-        let active_repository = self.active_repository.as_ref()?;
+    ) -> impl IntoElement {
+        let is_active_repo = self
+            .active_repository
+            .as_ref()
+            .is_some_and(|active_repository| active_repository == &repository);
+        let repository_key = Self::repository_key(repository.read(cx));
         let workspace = self.workspace.clone();
-        let repo_weak = active_repository.downgrade();
+        let repo_weak = repository.downgrade();
         let item_count = entries.len();
-        let commit_history_scroll_handle = self.commit_history_scroll_handle.clone();
-        let remote = self.git_remote(cx);
+        let remote = Self::git_remote_for_repository(&repository, cx);
 
-        let focused_history_entry = self.focused_history_entry;
-        let active_history_sha = self.active_history_sha;
+        let focused_history_entry = is_active_repo.then_some(self.focused_history_entry).flatten();
+        let active_history_sha = is_active_repo.then_some(self.active_history_sha).flatten();
         let is_panel_focused = self.focus_handle.is_focused(window);
         let show_focus_border = self.history_keyboard_nav;
         let has_context_menu = self.context_menu.is_some();
-        let context_menu_target_index = self
-            .context_menu
-            .as_ref()
-            .and_then(|context_menu| context_menu.target_entry_index);
+        let context_menu_target_index = is_active_repo
+            .then(|| {
+                self.context_menu
+                    .as_ref()
+                    .and_then(|context_menu| context_menu.target_entry_index)
+            })
+            .flatten();
 
-        let ahead_count = active_repository
+        let ahead_count = repository
             .read(cx)
             .branch
             .as_ref()
@@ -8864,13 +8997,15 @@ impl GitPanel {
             .map(|s| s.ahead as usize)
             .unwrap_or(0);
 
-        Some(
-            v_flex()
-                .flex_1()
-                .size_full()
-                .overflow_hidden()
-                .child(
-                    uniform_list("commit_history_list", item_count, {
+        let list_id = SharedString::from(format!("commit_history_list_{repository_key}"));
+        let item_id_prefix = SharedString::from(format!("commit-history-item-{repository_key}"));
+
+        v_flex()
+            .flex_1()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                uniform_list(list_id, item_count, {
                         let workspace = workspace;
                         let repo_weak = repo_weak;
                         let git_panel = cx.weak_entity();
@@ -8956,7 +9091,7 @@ impl GitPanel {
                                     };
 
                                     v_flex()
-                                        .id(("commit-history-item", index))
+                                        .id((item_id_prefix.clone(), index))
                                         .cursor_pointer()
                                         .w_full()
                                         .py_1()
@@ -9130,17 +9265,21 @@ impl GitPanel {
                                         })
                                         .on_mouse_down(MouseButton::Right, {
                                             let git_panel = git_panel.clone();
+                                            let repo = repo.clone();
                                             move |event, window, cx| {
-                                                git_panel
-                                                    .update(cx, |panel, cx| {
-                                                        panel.deploy_history_context_menu(
-                                                            event.position,
-                                                            index,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .ok();
+                                                if let Some(repository) = repo.upgrade() {
+                                                    git_panel
+                                                        .update(cx, |panel, cx| {
+                                                            panel.deploy_history_context_menu_for_repository(
+                                                                repository,
+                                                                event.position,
+                                                                index,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        })
+                                                        .ok();
+                                                }
                                                 cx.stop_propagation();
                                             }
                                         })
@@ -9162,8 +9301,7 @@ impl GitPanel {
                     .size_full()
                     .track_scroll(&commit_history_scroll_handle),
                 )
-                .vertical_scrollbar_for(&commit_history_scroll_handle, window, cx),
-        )
+                .vertical_scrollbar_for(&commit_history_scroll_handle, window, cx)
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -10851,6 +10989,9 @@ impl GitPanel {
             self.repository_entry_scroll_handles
                 .entry(repository_id)
                 .or_insert_with(UniformListScrollHandle::new);
+            self.repository_commit_history_scroll_handles
+                .entry(repository_id)
+                .or_insert_with(UniformListScrollHandle::new);
             self.repository_section_entries.insert(
                 repository_id,
                 Self::build_repository_section_entries(repository.read(cx)),
@@ -10858,6 +10999,11 @@ impl GitPanel {
         } else {
             self.repository_section_entries.remove(&repository_id);
             self.repository_entry_scroll_handles.remove(&repository_id);
+            self.repository_commit_histories.remove(&repository_id);
+            self.repository_commit_history_scroll_handles
+                .remove(&repository_id);
+            self._repository_history_subscriptions
+                .remove(&repository_id);
         }
     }
 
@@ -10886,8 +11032,29 @@ impl GitPanel {
                     .iter()
                     .any(|(existing_id, _)| existing_id == repository_id)
             });
+        self.repository_commit_histories
+            .retain(|repository_id, _| {
+                repositories
+                    .iter()
+                    .any(|(existing_id, _)| existing_id == repository_id)
+            });
+        self.repository_commit_history_scroll_handles
+            .retain(|repository_id, _| {
+                repositories
+                    .iter()
+                    .any(|(existing_id, _)| existing_id == repository_id)
+            });
+        self._repository_history_subscriptions
+            .retain(|repository_id, _| {
+                repositories
+                    .iter()
+                    .any(|(existing_id, _)| existing_id == repository_id)
+            });
         for (repository_id, _) in &repositories {
             self.repository_entry_scroll_handles
+                .entry(*repository_id)
+                .or_insert_with(UniformListScrollHandle::new);
+            self.repository_commit_history_scroll_handles
                 .entry(*repository_id)
                 .or_insert_with(UniformListScrollHandle::new);
         }
@@ -11184,10 +11351,15 @@ impl GitPanel {
         let repository_key = Self::repository_key(repository_state);
         self.multi_repository_selection =
             Some(MultiRepositorySelection::Repository(repository_state.id));
-        if self.expanded_repositories.contains(&repository_key) {
+        let expanded = if self.expanded_repositories.contains(&repository_key) {
             self.expanded_repositories.remove(&repository_key);
+            false
         } else {
             self.expanded_repositories.insert(repository_key);
+            true
+        };
+        if expanded && self.active_tab == GitPanelTab::History {
+            self.load_repository_commit_history(repository.clone(), cx);
         }
         if self
             .active_repository
@@ -12118,10 +12290,14 @@ impl GitPanel {
             .as_ref()
             .is_some_and(|active_repository| active_repository == &repository);
         let history_row_height = rems(3.25).to_pixels(window.rem_size());
-        let maximum_visible_history_entries =
-            ((window.viewport_size().height / history_row_height).ceil() as usize).max(1);
+        let expanded_count = self.expanded_repositories.len();
+        let max_height_ratio = if expanded_count > 1 { 0.45 } else { 1.0 };
+        let maximum_visible_history_entries = (((window.viewport_size().height * max_height_ratio)
+            / history_row_height)
+            .floor() as usize)
+            .max(3);
         let visible_history_entries = self
-            .commit_history_entries()
+            .repository_commit_history_entries(&repository, cx)
             .len()
             .clamp(1, maximum_visible_history_entries);
         let section_entries = self
@@ -12152,13 +12328,13 @@ impl GitPanel {
                 })
                 .child(self.render_repository_controls(repository.clone(), &section_entries, cx))
                 .child(self.render_repository_entries(
-                    repository,
+                    repository.clone(),
                     section_entries,
                     window,
                     cx,
                 ))
             })
-            .when(is_expanded && !show_entries && is_active, |this| {
+            .when(is_expanded && !show_entries, |this| {
                 this.child(
                     div()
                         .w_full()
@@ -12166,7 +12342,11 @@ impl GitPanel {
                         .flex_none()
                         .border_b_1()
                         .border_color(cx.theme().colors().border_variant)
-                        .child(self.render_history_tab(window, cx)),
+                        .child(self.render_history_tab_for_repository(
+                            repository.clone(),
+                            window,
+                            cx,
+                        )),
                 )
             })
             .into_any_element()
@@ -14066,6 +14246,99 @@ mod tests {
 
         panel.read_with(cx, |panel, _| {
             assert_eq!(panel.commit_history, CommitHistory::Loading);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_multi_repository_history_tab_expands_multiple_repositories_simultaneously(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/root",
+            json!({
+                "repo-a": { ".git": {}, "a.txt": "a" },
+                "repo-b": { ".git": {}, "b.txt": "b" }
+            }),
+        )
+        .await;
+
+        let sha_a = Oid::from_bytes(&[0xAA; 20]).unwrap();
+        let sha_b = Oid::from_bytes(&[0xBB; 20]).unwrap();
+        fs.with_git_state(Path::new(path!("/root/repo-a/.git")), false, |state| {
+            state.refs.insert("HEAD".into(), sha_a.to_string());
+            state.graph_commits = vec![Arc::new(git::repository::InitialGraphCommitData {
+                sha: sha_a,
+                parents: SmallVec::new(),
+                ref_names: Vec::new(),
+            })];
+        })
+        .unwrap();
+        fs.with_git_state(Path::new(path!("/root/repo-b/.git")), false, |state| {
+            state.refs.insert("HEAD".into(), sha_b.to_string());
+            state.graph_commits = vec![Arc::new(git::repository::InitialGraphCommitData {
+                sha: sha_b,
+                parents: SmallVec::new(),
+                ref_names: Vec::new(),
+            })];
+        })
+        .unwrap();
+
+        let project = Project::test(
+            fs.clone(),
+            [
+                Path::new(path!("/root/repo-a")),
+                Path::new(path!("/root/repo-b")),
+            ],
+            cx,
+        )
+        .await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        cx.run_until_parked();
+
+        let panel = workspace.update_in(cx, GitPanel::new);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.set_active_tab(GitPanelTab::History, window, cx);
+        });
+        cx.run_until_parked();
+
+        let repos = panel.read_with(cx, |panel, cx| panel.sorted_repositories(cx));
+        assert_eq!(repos.len(), 2);
+        let repo_a = repos[0].clone();
+        let repo_b = repos[1].clone();
+
+        // Expand repo A, then expand repo B while on the History tab.
+        panel.update(cx, |panel, cx| {
+            if !panel.repository_is_expanded(&repo_a, cx) {
+                panel.toggle_repository(repo_a.clone(), cx);
+            }
+        });
+        cx.run_until_parked();
+
+        panel.update(cx, |panel, cx| {
+            if !panel.repository_is_expanded(&repo_b, cx) {
+                panel.toggle_repository(repo_b.clone(), cx);
+            }
+        });
+        cx.run_until_parked();
+
+        // Both repositories remain expanded AND both retain their own loaded commit histories.
+        panel.read_with(cx, |panel, cx| {
+            assert!(panel.repository_is_expanded(&repo_a, cx));
+            assert!(panel.repository_is_expanded(&repo_b, cx));
+            let entries_a = panel.repository_commit_history_entries(&repo_a, cx);
+            let entries_b = panel.repository_commit_history_entries(&repo_b, cx);
+            assert_eq!(entries_a.len(), 1);
+            assert_eq!(entries_a[0].sha, sha_a);
+            assert_eq!(entries_b.len(), 1);
+            assert_eq!(entries_b[0].sha, sha_b);
         });
     }
 
