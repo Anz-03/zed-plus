@@ -1159,6 +1159,7 @@
       "l": "git_panel::ExpandSelectedEntry",
       "g g": "menu::SelectFirst",
       "shift-g": "menu::SelectLast",
+      "enter": "menu::Confirm",
       "i": "git_panel::FocusEditor",
       "x": "git::ToggleStaged",
       "shift-x": "git::StageAll",

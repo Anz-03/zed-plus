@@ -5551,6 +5551,8 @@ impl BackgroundScanner {
         let mut root_canonical_path = None;
         let mut new_entries: Vec<Entry> = Vec::new();
         let mut new_jobs: Vec<Option<ScanJob>> = Vec::new();
+        let mut ignored_repository_dir_entries: Vec<(Arc<RelPath>, fs::Metadata)> = Vec::new();
+        let mut ignored_repository_dot_git_paths: Vec<Arc<RelPath>> = Vec::new();
 
         // Watch before reading so a child created after enumeration still
         // produces an event.
@@ -5753,6 +5755,20 @@ impl BackgroundScanner {
                 child_entry.is_always_included =
                     self.settings.is_path_always_included(&child_path, true);
 
+                let parent_is_ignored = !job.path.is_empty()
+                    && ignore_stack.is_abs_path_ignored(&job.abs_path, true);
+                if self.track_git_repositories && child_entry.is_ignored && !parent_is_ignored {
+                    let (nested_dirs, nested_dot_gits) = self
+                        .discover_ignored_nested_git_repositories(
+                            &child_abs_path,
+                            &child_path,
+                            &job.ancestor_inodes,
+                        )
+                        .await;
+                    ignored_repository_dir_entries.extend(nested_dirs);
+                    ignored_repository_dot_git_paths.extend(nested_dot_gits);
+                }
+
                 // Avoid recursing until crash in the case of a recursive symlink
                 if job.ancestor_inodes.contains(&child_entry.inode) {
                     new_jobs.push(None);
@@ -5826,6 +5842,36 @@ impl BackgroundScanner {
         }
 
         state.populate_dir(job.path.clone(), new_entries, new_ignore);
+        for (dir_path, dir_metadata) in ignored_repository_dir_entries {
+            if state.snapshot.entry_for_path(&dir_path).is_none() {
+                let entry_id = state.entry_id_for(
+                    self.next_entry_id.as_ref(),
+                    &dir_path,
+                    &dir_metadata,
+                );
+                let mut dir_entry = Entry::new(
+                    dir_path,
+                    &dir_metadata,
+                    entry_id,
+                    root_char_bag,
+                    None,
+                );
+                dir_entry.kind = EntryKind::UnloadedDir;
+                dir_entry.is_ignored = true;
+                dir_entry.is_private = parent_is_private || self.is_path_private(&dir_entry.path);
+                dir_entry.is_hidden =
+                    parent_is_hidden || self.settings.hidden_files.is_match(&dir_entry.path);
+                state
+                    .snapshot
+                    .insert_entry(dir_entry, self.fs.as_ref())
+                    .await;
+            }
+        }
+        for dot_git_path in ignored_repository_dot_git_paths {
+            state
+                .insert_git_repository(dot_git_path, self.fs.as_ref(), self.watcher.as_ref())
+                .await;
+        }
 
         for new_job in new_jobs.into_iter().flatten() {
             job.scan_queue
@@ -5834,6 +5880,110 @@ impl BackgroundScanner {
         }
 
         Ok(())
+    }
+
+    async fn discover_ignored_nested_git_repositories(
+        &self,
+        root_ignored_abs_path: &Arc<Path>,
+        root_ignored_rel_path: &Arc<RelPath>,
+        ancestor_inodes: &TreeSet<u64>,
+    ) -> (Vec<(Arc<RelPath>, fs::Metadata)>, Vec<Arc<RelPath>>) {
+        const MAX_IGNORED_REPO_SCAN_DEPTH: usize = 4;
+
+        if self
+            .settings
+            .file_scan_exclusions
+            .is_match(root_ignored_rel_path)
+        {
+            return (Vec::new(), Vec::new());
+        }
+
+        let mut discovered_dot_gits = Vec::new();
+        let mut required_dirs: Vec<(Arc<RelPath>, fs::Metadata)> = Vec::new();
+        let mut required_dir_paths: HashSet<Arc<RelPath>> = HashSet::default();
+        let mut seen_inodes: HashSet<u64> = ancestor_inodes.iter().copied().collect();
+
+        // Queue holds: (abs_path, rel_path, depth, ancestor chain below root_ignored_rel_path)
+        let mut queue: VecDeque<(
+            Arc<Path>,
+            Arc<RelPath>,
+            usize,
+            Vec<(Arc<RelPath>, fs::Metadata)>,
+        )> = VecDeque::new();
+        queue.push_back((
+            root_ignored_abs_path.clone(),
+            root_ignored_rel_path.clone(),
+            0,
+            Vec::new(),
+        ));
+
+        while let Some((dir_abs_path, dir_rel_path, depth, chain)) = queue.pop_front() {
+            if matches!(self.fs.metadata(&dir_abs_path.join(DOT_GIT)).await, Ok(Some(_))) {
+                for (ancestor_rel_path, ancestor_meta) in &chain {
+                    if required_dir_paths.insert(ancestor_rel_path.clone()) {
+                        required_dirs.push((ancestor_rel_path.clone(), ancestor_meta.clone()));
+                    }
+                }
+                discovered_dot_gits.push(
+                    dir_rel_path
+                        .join(RelPath::from_unix_str(DOT_GIT).unwrap())
+                        .into(),
+                );
+            }
+
+            if depth >= MAX_IGNORED_REPO_SCAN_DEPTH {
+                continue;
+            }
+
+            let Ok(mut children) = self.fs.read_dir(&dir_abs_path).await else {
+                continue;
+            };
+            let mut child_abs_paths = Vec::new();
+            while let Some(child_entry) = children.next().await {
+                if let Ok(child_abs_path) = child_entry {
+                    child_abs_paths.push(child_abs_path);
+                }
+            }
+            child_abs_paths.sort_unstable_by(|a, b| a.file_name().cmp(&b.file_name()));
+
+            for child_abs_path in child_abs_paths {
+                let Some(child_name) = child_abs_path.file_name() else {
+                    continue;
+                };
+                if child_name == DOT_GIT {
+                    continue;
+                }
+                let Some(child_name_str) = child_name.to_str() else {
+                    continue;
+                };
+                let Ok(child_rel_segment) = RelPath::from_unix_str(child_name_str) else {
+                    continue;
+                };
+                let child_rel_path: Arc<RelPath> = dir_rel_path.join(child_rel_segment).into();
+                if self.settings.file_scan_exclusions.is_match(&child_rel_path) {
+                    continue;
+                }
+                let Ok(Some(child_metadata)) = self.fs.metadata(&child_abs_path).await else {
+                    continue;
+                };
+                if !child_metadata.is_dir || child_metadata.is_symlink {
+                    continue;
+                }
+                if !seen_inodes.insert(child_metadata.inode) {
+                    continue;
+                }
+                let mut next_chain = chain.clone();
+                next_chain.push((child_rel_path.clone(), child_metadata));
+                queue.push_back((
+                    child_abs_path.into(),
+                    child_rel_path,
+                    depth + 1,
+                    next_chain,
+                ));
+            }
+        }
+
+        (required_dirs, discovered_dot_gits)
     }
 
     /// All list arguments should be sorted before calling this function

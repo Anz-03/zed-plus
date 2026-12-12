@@ -4605,6 +4605,179 @@ async fn test_repository_above_root(executor: BackgroundExecutor, cx: &mut TestA
 }
 
 #[gpui::test]
+async fn test_repository_in_ignored_directory(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(executor);
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            ".git": {},
+            ".gitignore": "/api/\n/cache/\n",
+            "api": {
+                ".git": {},
+                "src": {
+                    "main.rs": "fn main() {}"
+                }
+            },
+            "cache": {
+                "artifact": "ignored"
+            }
+        }),
+    )
+    .await;
+    let worktree = Worktree::local(
+        path!("/root").as_ref(),
+        true,
+        fs,
+        Arc::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    worktree
+        .update(cx, |worktree, _| {
+            worktree.as_local().unwrap().scan_complete()
+        })
+        .await;
+    cx.run_until_parked();
+
+    worktree.update(cx, |worktree, _| {
+        let local_worktree = worktree.as_local().unwrap();
+        pretty_assertions::assert_eq!(
+            local_worktree.repositories(),
+            [
+                Path::new(path!("/root")).into(),
+                Path::new(path!("/root/api")).into(),
+            ]
+        );
+        assert_eq!(
+            local_worktree.entry_for_path(rel_path("api")).unwrap().kind,
+            EntryKind::UnloadedDir
+        );
+        assert_eq!(
+            local_worktree
+                .entry_for_path(rel_path("cache"))
+                .unwrap()
+                .kind,
+            EntryKind::UnloadedDir
+        );
+        assert!(
+            local_worktree
+                .entry_for_path(rel_path("api/src/main.rs"))
+                .is_none()
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_nested_multirepo_in_gitignored_dir_respects_exclusions(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.worktree.file_scan_exclusions =
+                    Some(vec!["**/build".into(), "**/out".into()].into());
+            });
+        });
+    });
+
+    let fs = FakeFs::new(executor);
+    fs.insert_tree(
+        path!("/parent-repo"),
+        json!({
+            ".git": {},
+            ".gitignore": "modules/\nbuild/\nout/\n",
+            "README.md": "# parent-repo",
+            "modules": {
+                "repo-a": {
+                    ".git": {},
+                    "README.md": "# repo-a",
+                    "untracked.rs": "pub fn hello() {}"
+                },
+                "repo-b": {
+                    ".git": {},
+                    "staged.txt": "staged content"
+                },
+                "repo-c": {
+                    ".git": {},
+                    "history.log": "commit 1"
+                },
+                "repo-d": {
+                    ".git": {},
+                    "README.md": "# clean"
+                },
+                "repo-e": {
+                    ".git": {},
+                    ".gitignore": "nested/\n",
+                    "nested": {
+                        "deep-repo": {
+                            ".git": {},
+                            "README.md": "# deep-repo"
+                        }
+                    }
+                }
+            },
+            "build": {
+                "ignored-build-repo": {
+                    ".git": {},
+                    "artifact.o": "binary"
+                }
+            },
+            "out": {
+                "ignored-out-repo": {
+                    ".git": {},
+                    "bundle.js": "console.log(1)"
+                }
+            }
+        }),
+    )
+    .await;
+
+    let worktree = Worktree::local(
+        path!("/parent-repo").as_ref(),
+        true,
+        fs,
+        Arc::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    worktree
+        .update(cx, |worktree, _| {
+            worktree.as_local().unwrap().scan_complete()
+        })
+        .await;
+    cx.run_until_parked();
+
+    worktree.update(cx, |worktree, _| {
+        let local_worktree = worktree.as_local().unwrap();
+        pretty_assertions::assert_eq!(
+            local_worktree.repositories(),
+            [
+                Path::new(path!("/parent-repo")).into(),
+                Path::new(path!("/parent-repo/modules/repo-a")).into(),
+                Path::new(path!("/parent-repo/modules/repo-b")).into(),
+                Path::new(path!("/parent-repo/modules/repo-c")).into(),
+                Path::new(path!("/parent-repo/modules/repo-d")).into(),
+                Path::new(path!("/parent-repo/modules/repo-e")).into(),
+                Path::new(path!("/parent-repo/modules/repo-e/nested/deep-repo")).into(),
+            ]
+        );
+    });
+}
+
+#[gpui::test]
 async fn test_global_gitignore(executor: BackgroundExecutor, cx: &mut TestAppContext) {
     init_test(cx);
 

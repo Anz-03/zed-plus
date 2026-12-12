@@ -29,6 +29,28 @@ use workspace::{ModalView, Workspace};
 use crate::branch_picker;
 use git_ui_core::notifications::show_error_toast;
 
+fn format_branch_change_error(error: &str) -> String {
+    const OVERWRITE_PREFIX: &str =
+        "Your local changes to the following files would be overwritten by checkout:";
+    const OVERWRITE_SUFFIX: &str =
+        "Please commit your changes or stash them before you switch branches.";
+
+    let Some((_, affected_files)) = error.split_once(OVERWRITE_PREFIX) else {
+        return error.to_owned();
+    };
+    let Some((affected_files, _)) = affected_files.split_once(OVERWRITE_SUFFIX) else {
+        return error.to_owned();
+    };
+    let affected_files = affected_files.trim();
+    if affected_files.is_empty() {
+        return error.to_owned();
+    }
+
+    format!(
+        "Switching branches would overwrite local changes in:\n\n{affected_files}\n\nCommit or stash these changes, then try again."
+    )
+}
+
 actions!(
     branch_picker,
     [
@@ -1577,8 +1599,12 @@ impl PickerDelegate for BranchListDelegate {
 
                 let branch = branch.clone();
                 cx.spawn(async move |_, cx| {
-                    repo.update(cx, |repo, _| repo.change_branch(branch.name().to_string()))
-                        .await??;
+                    let change_branch = repo
+                        .update(cx, |repo, _| repo.change_branch(branch.name().to_string()))
+                        .await?;
+                    change_branch.map_err(|error| {
+                        anyhow::anyhow!(format_branch_change_error(&error.to_string()))
+                    })?;
 
                     anyhow::Ok(())
                 })
@@ -2172,6 +2198,20 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
         });
+    }
+
+    #[test]
+    fn test_format_branch_change_error_for_overwritten_local_changes() {
+        let error = "Git command failed: error: Your local changes to the following files would be overwritten by checkout:\n\tsrc/users.rs\n\tdocs/api.md\nPlease commit your changes or stash them before you switch branches.\nAborting";
+
+        assert_eq!(
+            format_branch_change_error(error),
+            "Switching branches would overwrite local changes in:\n\nsrc/users.rs\n\tdocs/api.md\n\nCommit or stash these changes, then try again."
+        );
+        assert_eq!(
+            format_branch_change_error("another git error"),
+            "another git error"
+        );
     }
 
     fn create_test_branch(

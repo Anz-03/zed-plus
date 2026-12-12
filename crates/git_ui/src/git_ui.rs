@@ -968,7 +968,38 @@ fn show_ref_picker(
     });
 }
 
-fn render_remote_button(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RemoteButtonKind {
+    Fetch,
+    Pull { ahead: u32, behind: u32 },
+    Push { ahead: u32 },
+    Publish,
+    Republish,
+}
+
+pub(crate) fn remote_button_kind(
+    branch: &Branch,
+    show_fetch_button: bool,
+) -> Option<RemoteButtonKind> {
+    match branch.upstream.as_ref() {
+        Some(Upstream {
+            tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus { ahead, behind }),
+            ..
+        }) => match (*ahead, *behind) {
+            (0, 0) if show_fetch_button => Some(RemoteButtonKind::Fetch),
+            (0, 0) => None,
+            (ahead, 0) => Some(RemoteButtonKind::Push { ahead }),
+            (ahead, behind) => Some(RemoteButtonKind::Pull { ahead, behind }),
+        },
+        Some(Upstream {
+            tracking: UpstreamTracking::Gone,
+            ..
+        }) => Some(RemoteButtonKind::Republish),
+        None => Some(RemoteButtonKind::Publish),
+    }
+}
+
+pub(crate) fn render_remote_button(
     id: impl Into<SharedString>,
     branch: &Branch,
     keybinding_target: Option<FocusHandle>,
@@ -977,45 +1008,35 @@ fn render_remote_button(
     menu_handle: PopoverMenuHandle<ContextMenu>,
 ) -> Option<impl IntoElement> {
     let id = id.into();
-    let upstream = branch.upstream.as_ref();
-    match upstream {
-        Some(Upstream {
-            tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus { ahead, behind }),
-            ..
-        }) => match (*ahead, *behind) {
-            (0, 0) if show_fetch_button => Some(remote_button::render_fetch_button(
-                keybinding_target,
-                id,
-                in_progress_operation,
-                menu_handle,
-            )),
-            (0, 0) => None,
-            (ahead, 0) => Some(remote_button::render_push_button(
-                keybinding_target,
-                id,
-                ahead,
-                in_progress_operation,
-                menu_handle,
-            )),
-            (ahead, behind) => Some(remote_button::render_pull_button(
-                keybinding_target,
-                id,
-                ahead,
-                behind,
-                in_progress_operation,
-                menu_handle,
-            )),
-        },
-        Some(Upstream {
-            tracking: UpstreamTracking::Gone,
-            ..
-        }) => Some(remote_button::render_republish_button(
+    match remote_button_kind(branch, show_fetch_button)? {
+        RemoteButtonKind::Fetch => Some(remote_button::render_fetch_button(
             keybinding_target,
             id,
             in_progress_operation,
             menu_handle,
         )),
-        None => Some(remote_button::render_publish_button(
+        RemoteButtonKind::Push { ahead } => Some(remote_button::render_push_button(
+            keybinding_target,
+            id,
+            ahead,
+            in_progress_operation,
+            menu_handle,
+        )),
+        RemoteButtonKind::Pull { ahead, behind } => Some(remote_button::render_pull_button(
+            keybinding_target,
+            id,
+            ahead,
+            behind,
+            in_progress_operation,
+            menu_handle,
+        )),
+        RemoteButtonKind::Republish => Some(remote_button::render_republish_button(
+            keybinding_target,
+            id,
+            in_progress_operation,
+            menu_handle,
+        )),
+        RemoteButtonKind::Publish => Some(remote_button::render_publish_button(
             keybinding_target,
             id,
             in_progress_operation,
@@ -1534,6 +1555,59 @@ mod view_commit_tests {
     use theme::LoadThemes;
     use util::path;
     use workspace::WorkspaceSettings;
+
+    fn branch_with_tracking(tracking: Option<UpstreamTracking>) -> Branch {
+        Branch {
+            is_head: true,
+            ref_name: "main".into(),
+            upstream: tracking.map(|tracking| Upstream {
+                ref_name: "origin/main".into(),
+                tracking,
+            }),
+            most_recent_commit: None,
+        }
+    }
+
+    #[test]
+    fn test_remote_button_kind_matches_tracking_state() {
+        let tracked = |ahead, behind| {
+            Some(UpstreamTracking::Tracked(UpstreamTrackingStatus {
+                ahead,
+                behind,
+            }))
+        };
+
+        assert_eq!(
+            remote_button_kind(&branch_with_tracking(tracked(0, 0)), true),
+            Some(RemoteButtonKind::Fetch)
+        );
+        assert_eq!(
+            remote_button_kind(&branch_with_tracking(tracked(2, 0)), true),
+            Some(RemoteButtonKind::Push { ahead: 2 })
+        );
+        assert_eq!(
+            remote_button_kind(&branch_with_tracking(tracked(0, 3)), true),
+            Some(RemoteButtonKind::Pull {
+                ahead: 0,
+                behind: 3
+            })
+        );
+        assert_eq!(
+            remote_button_kind(&branch_with_tracking(tracked(2, 3)), true),
+            Some(RemoteButtonKind::Pull {
+                ahead: 2,
+                behind: 3
+            })
+        );
+        assert_eq!(
+            remote_button_kind(&branch_with_tracking(None), true),
+            Some(RemoteButtonKind::Publish)
+        );
+        assert_eq!(
+            remote_button_kind(&branch_with_tracking(Some(UpstreamTracking::Gone)), true),
+            Some(RemoteButtonKind::Republish)
+        );
+    }
 
     fn init_test(cx: &mut TestAppContext) {
         zlog::init_test();
