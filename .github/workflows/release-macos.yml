@@ -1,0 +1,184 @@
+name: Build & Release Zed+ (macOS Apple Silicon)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag name (e.g. v1.32.0-zedplus.1)"
+        required: true
+        default: "v1.32.0-zedplus.1"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+  CXXFLAGS: "-stdlib=libc++"
+  ZED_BUNDLE: "true"
+  CARGO_BUNDLE_SKIP_BUILD: "true"
+  TARGET_TRIPLE: "aarch64-apple-darwin"
+
+jobs:
+  build-macos-arm64:
+    runs-on: macos-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode & SDK
+        run: |
+          NEWEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [[ -n "$NEWEST_XCODE" ]]; then
+            sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
+          fi
+          SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+          echo "SDKROOT=$SDKROOT" >> "$GITHUB_ENV"
+          echo "Using Xcode: $(xcodebuild -version | tr '\n' ' ')"
+          echo "Using SDK: $SDKROOT"
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          brew install cmake ninja pkg-config
+
+      - name: Setup Rust toolchain
+        run: |
+          rustup show
+          rustup target add "$TARGET_TRIPLE"
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Install cargo-bundle (zed-deploy)
+        run: |
+          if [ "$(cargo -q bundle --help 2>&1 | head -n 1 || true)" != "cargo-bundle v0.6.1-zed" ]; then
+            cargo install cargo-bundle --git https://github.com/zed-industries/cargo-bundle.git --branch zed-deploy
+          fi
+
+      - name: Prepare licenses asset
+        run: |
+          if [ ! -f assets/licenses.md ]; then
+            {
+              echo -e "# THEME LICENSES\n"
+              cat assets/themes/LICENSES
+              echo -e "\n# ICON LICENSES\n"
+              cat assets/icons/LICENSES
+              echo -e "\n# CODE LICENSES\n"
+              cat LICENSE-GPL
+              echo -e "\n"
+              cat LICENSE-APACHE
+            } > assets/licenses.md
+          fi
+
+      - name: Build Zed+ and CLI (Release)
+        run: |
+          export ZED_RELEASE_CHANNEL="$(cat crates/zed/RELEASE_CHANNEL)"
+          cargo build --release --target "$TARGET_TRIPLE" --package zed --package cli
+
+      - name: Assemble & sign Zed+.app
+        id: package
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag_name || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          CHANNEL="$(cat crates/zed/RELEASE_CHANNEL)"
+          export ZED_RELEASE_CHANNEL="$CHANNEL"
+
+          pushd crates/zed
+          cp Cargo.toml Cargo.toml.backup
+          sed -i.backup "s/package.metadata.bundle-${CHANNEL}/package.metadata.bundle/" Cargo.toml
+          APP_PATH=$(cargo bundle --release --target "$TARGET_TRIPLE" --select-workspace-root | xargs)
+          mv Cargo.toml.backup Cargo.toml
+          rm -f Cargo.toml.backup
+          popd
+
+          echo "Raw bundle created at: $APP_PATH"
+
+          if [[ -f "crates/zed/resources/Document.icns" ]]; then
+            mkdir -p "${APP_PATH}/Contents/Resources"
+            cp "crates/zed/resources/Document.icns" "${APP_PATH}/Contents/Resources/Document.icns"
+          fi
+
+          # Bundle CLI binary
+          cp "target/${TARGET_TRIPLE}/release/cli" "${APP_PATH}/Contents/MacOS/cli"
+
+          # Bundle dugite-native git binary (same version as script/bundle-mac)
+          GIT_VERSION="v2.56.1"
+          GIT_VERSION_SHA="238326e"
+          GIT_ARM64_SHA256="a882ec6882416b57d212a22bac845ae27944f96cf73453a864f6a12c17863a79"
+          TMP_GIT=$(mktemp -d)
+          curl -sSfL "https://github.com/desktop/dugite-native/releases/download/${GIT_VERSION}/dugite-native-${GIT_VERSION}-${GIT_VERSION_SHA}-macOS-arm64.tar.gz" -o "${TMP_GIT}/git.tar.gz"
+          ACTUAL_SHA=$(shasum -a 256 "${TMP_GIT}/git.tar.gz" | awk '{print $1}')
+          if [[ "$ACTUAL_SHA" != "$GIT_ARM64_SHA256" ]]; then
+            echo "dugite-native SHA256 mismatch: expected $GIT_ARM64_SHA256, got $ACTUAL_SHA"
+            exit 1
+          fi
+          tar -xzf "${TMP_GIT}/git.tar.gz" -C "${TMP_GIT}" bin/git
+          cp "${TMP_GIT}/bin/git" "${APP_PATH}/Contents/MacOS/git"
+          rm -rf "${TMP_GIT}"
+
+          # Rename to Zed+.app & set custom identity
+          OUT_DIR="$(pwd)/dist"
+          mkdir -p "$OUT_DIR"
+          ZEDPLUS_APP="${OUT_DIR}/Zed+.app"
+          rm -rf "$ZEDPLUS_APP"
+          mv "$APP_PATH" "$ZEDPLUS_APP"
+
+          strip -x "${ZEDPLUS_APP}/Contents/MacOS/zed" "${ZEDPLUS_APP}/Contents/MacOS/cli"
+
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Zed+" "${ZEDPLUS_APP}/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.github.anz-03.ZedPlus" "${ZEDPLUS_APP}/Contents/Info.plist"
+
+          codesign --force --deep --sign - "$ZEDPLUS_APP"
+          codesign --verify --deep --strict "$ZEDPLUS_APP"
+
+          ZIP_NAME="Zed+-${TAG}-macos-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$ZEDPLUS_APP" "${OUT_DIR}/${ZIP_NAME}"
+          (cd "$OUT_DIR" && shasum -a 256 "$ZIP_NAME" > "${ZIP_NAME}.sha256")
+
+          echo "zip_path=${OUT_DIR}/${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha_path=${OUT_DIR}/${ZIP_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT_DIR"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.package.outputs.tag }}"
+          ZIP_PATH="${{ steps.package.outputs.zip_path }}"
+          SHA_PATH="${{ steps.package.outputs.sha_path }}"
+
+          NOTES=$(cat <<'EOF'
+          ## Zed+ (macOS Apple Silicon)
+
+          Unofficial community fork of Zed (`v1.32.0`) featuring:
+          - **Multi-Repository & Nested `.gitignore` Git Panel** (including simultaneous multi-repo History expansion)
+          - **Universal Runtime Localization** (`zh-CN` Simplified Chinese & 14 locales via `zed-i18n`)
+          - **WebRTC / LiveKit Stripped** on macOS for a leaner binary
+
+          ### Installation / 安装说明
+          1. Download and unzip `Zed+.app`, then drag it to `/Applications/`.
+          2. Because this community build uses ad-hoc signing (not Apple notarized), run the following command once before opening if macOS Gatekeeper blocks it:
+             ```bash
+             xattr -cr /Applications/Zed+.app
+             ```
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" "$SHA_PATH" --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" "$SHA_PATH" \
+              --title "Zed+ ${TAG} (macOS Apple Silicon)" \
+              --notes "$NOTES"
+          fi
