@@ -480,10 +480,34 @@ pub async fn open_paths_with_positions(
     WindowHandle<MultiWorkspace>,
     Vec<Option<Result<Box<dyn ItemHandle>>>>,
 )> {
-    let paths = path_positions
-        .iter()
-        .map(|path_with_position| path_with_position.path.clone())
-        .collect::<Vec<_>>();
+    let mut parsed_code_workspaces = Vec::new();
+    let mut paths = Vec::with_capacity(path_positions.len());
+    for path_with_position in path_positions {
+        if settings::vscode_workspace::is_code_workspace_path(&path_with_position.path)
+            && path_with_position.path.is_file()
+        {
+            match settings::vscode_workspace::parse_code_workspace_file(&path_with_position.path) {
+                Ok(parsed) => {
+                    for folder in &parsed.folders {
+                        if folder.path.exists() {
+                            paths.push(folder.path.clone());
+                        } else {
+                            log::warn!(
+                                "Workspace folder not found: {}",
+                                folder.path.display()
+                            );
+                        }
+                    }
+                    parsed_code_workspaces.push(parsed);
+                    continue;
+                }
+                Err(err) => {
+                    log::warn!("Failed to parse .code-workspace file: {err:#}");
+                }
+            }
+        }
+        paths.push(path_with_position.path.clone());
+    }
 
     let OpenResult {
         window: multi_workspace,
@@ -492,6 +516,33 @@ pub async fn open_paths_with_positions(
     } = cx
         .update(|cx| workspace::open_paths(&paths, app_state.clone(), open_options, cx))
         .await?;
+
+    for parsed_ws in &parsed_code_workspaces {
+        if let Some(settings_json) = &parsed_ws.settings_json {
+            let settings_json = settings_json.clone();
+            let _ = multi_workspace.update(cx, |multi_workspace, _window, cx| {
+                let project = multi_workspace.workspace().read(cx).project().clone();
+                let worktree_ids: Vec<_> = project
+                    .read(cx)
+                    .visible_worktrees(cx)
+                    .map(|wt| wt.read(cx).id())
+                    .collect();
+                gpui::BorrowAppContext::update_global::<settings::SettingsStore, _>(
+                    cx,
+                    |store, cx| {
+                    for wt_id in worktree_ids {
+                        let _ = store.set_local_settings(
+                            wt_id,
+                            settings::LocalSettingsPath::InWorktree(util::rel_path::RelPath::empty().into()),
+                            settings::LocalSettingsKind::Settings,
+                            Some(&settings_json),
+                            cx,
+                        );
+                    }
+                });
+            });
+        }
+    }
 
     if diff_all && !diff_paths.is_empty() {
         let mut diff_pairs = Vec::with_capacity(diff_paths.len());

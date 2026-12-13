@@ -1886,6 +1886,136 @@ impl RemoteServerProjects {
         })
     }
 
+    pub(crate) fn open_remote_folder_picker_for_ssh(
+        workspace: Entity<Workspace>,
+        ssh_options: SshConnectionOptions,
+        create_new_window: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let existing_index = RemoteSettings::get_global(cx)
+            .ssh_connections()
+            .position(|conn| {
+                conn.host == ssh_options.host.to_string()
+                    && conn.username == ssh_options.username
+                    && conn.port == ssh_options.port
+            });
+
+        let index = if let Some(ix) = existing_index {
+            SshServerIndex(ix)
+        } else {
+            let new_ix = RemoteSettings::get_global(cx).ssh_connections().count();
+            let fs = workspace.read(cx).app_state().fs.clone();
+            let opts = ssh_options.clone();
+            settings::update_settings_file(fs, cx, move |setting, _| {
+                setting
+                    .remote
+                    .ssh_connections
+                    .get_or_insert(Default::default())
+                    .push(SshConnection {
+                        host: opts.host.to_string(),
+                        username: opts.username,
+                        port: opts.port,
+                        projects: BTreeSet::new(),
+                        nickname: opts.nickname,
+                        args: opts.args.unwrap_or_default(),
+                        upload_binary_over_ssh: Some(opts.upload_binary_over_ssh),
+                        port_forwards: opts.port_forwards,
+                        connection_timeout: opts.connection_timeout,
+                    })
+            });
+            SshServerIndex(new_ix)
+        };
+
+        let connection_options = RemoteConnectionOptions::Ssh(ssh_options);
+        workspace.update(cx, |_, cx| {
+            cx.defer_in(window, move |workspace, window, cx| {
+                let app_state = workspace.app_state().clone();
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    RemoteConnectionModal::new(&connection_options, Vec::new(), window, cx)
+                });
+                let Some(modal) = workspace.active_modal::<RemoteConnectionModal>(cx) else {
+                    return;
+                };
+                let prompt = modal.read(cx).prompt.clone();
+                let connect = connect(
+                    ConnectionIdentifier::setup(),
+                    connection_options.clone(),
+                    prompt,
+                    window,
+                    cx,
+                )
+                .prompt_err(
+                    localization::localized_str!("Failed to connect"),
+                    window,
+                    cx,
+                    |_, _, _| None,
+                );
+
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let session = connect.await;
+                    workspace.update(cx, |workspace, cx| {
+                        if let Some(prompt) = workspace.active_modal::<RemoteConnectionModal>(cx) {
+                            prompt.update(cx, |prompt, cx| prompt.finished(cx))
+                        }
+                    })?;
+
+                    let Some(Some(session)) = session else {
+                        return anyhow::Ok(());
+                    };
+
+                    let (path_style, project) = cx.update(|_, cx| {
+                        (
+                            session.read(cx).path_style(),
+                            project::Project::remote(
+                                session,
+                                app_state.client.clone(),
+                                app_state.node_runtime.clone(),
+                                app_state.user_store.clone(),
+                                app_state.languages.clone(),
+                                app_state.fs.clone(),
+                                true,
+                                cx,
+                            ),
+                        )
+                    })?;
+
+                    let home_dir = project
+                        .read_with(cx, |project, cx| project.resolve_abs_path("~", cx))
+                        .await
+                        .and_then(|path| path.into_abs_path())
+                        .map(|path| RemotePathBuf::new(path, path_style))
+                        .unwrap_or_else(|| match path_style {
+                            PathStyle::Unix => RemotePathBuf::from_str("/", PathStyle::Unix),
+                            PathStyle::Windows => {
+                                RemotePathBuf::from_str("C:\\", PathStyle::Windows)
+                            }
+                        });
+
+                    workspace
+                        .update_in(cx, |workspace, window, cx| {
+                            let weak = cx.entity().downgrade();
+                            workspace.toggle_modal(window, cx, |window, cx| {
+                                RemoteServerProjects::project_picker(
+                                    create_new_window,
+                                    index.into(),
+                                    connection_options,
+                                    project,
+                                    home_dir,
+                                    window,
+                                    cx,
+                                    weak,
+                                )
+                            });
+                        })
+                        .ok();
+                    Ok(())
+                })
+                .detach();
+            })
+        });
+    }
+
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match &self.mode {
             Mode::Default | Mode::ViewServerOptions(_) => {}

@@ -34,7 +34,6 @@ pub struct VsCodeSettings {
 }
 
 impl VsCodeSettings {
-    #[cfg(any(test, feature = "test-support"))]
     pub fn from_str(content: &str, source: VsCodeSettingsSource) -> Result<Self> {
         Ok(Self {
             source,
@@ -222,6 +221,7 @@ impl VsCodeSettings {
             preview_tabs: self.preview_tabs_settings_content(),
             project: self.project_settings_content(),
             project_panel: self.project_panel_settings_content(),
+            ssh_panel: None,
             proxy: self.read_string("http.proxy"),
             reduce_motion: self.read_enum("workbench.reduceMotion", |s| match s {
                 "on" => Some(ReduceMotionMode::On),
@@ -542,7 +542,7 @@ impl VsCodeSettings {
                 file_types: self.file_types(),
             },
             worktree: self.worktree_settings_content(),
-            lsp: Default::default(),
+            lsp: self.lsp_settings_content(),
             terminal: None,
             dap: Default::default(),
             context_servers: self.context_servers(),
@@ -1138,6 +1138,53 @@ impl VsCodeSettings {
         } else {
             None
         }
+    }
+
+
+    fn lsp_settings_content(&self) -> settings_content::LspSettingsMap {
+        let mut lsp_map = collections::HashMap::default();
+        let clangd_path = self.read_string("clangd.path").map(|s| s.to_string());
+        let clangd_args: Option<Vec<String>> = self.content.get("clangd.arguments").and_then(|v| {
+            v.as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+        });
+        let clangd_fallback_flags: Option<Vec<String>> =
+            self.content.get("clangd.fallbackFlags").and_then(|v| {
+                v.as_array().map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+            });
+
+        if clangd_path.is_some() || clangd_args.is_some() || clangd_fallback_flags.is_some() {
+            let binary = if clangd_path.is_some() || clangd_args.is_some() {
+                Some(settings_content::BinarySettings {
+                    path: clangd_path,
+                    arguments: clangd_args,
+                    env: None,
+                    ignore_system_version: None,
+                })
+            } else {
+                None
+            };
+            let initialization_options = clangd_fallback_flags
+                .map(|flags| serde_json::json!({ "fallbackFlags": flags }));
+
+            lsp_map.insert(
+                std::sync::Arc::from("clangd"),
+                settings_content::LspSettings {
+                    binary,
+                    initialization_options,
+                    ..Default::default()
+                },
+            );
+        }
+
+        settings_content::LspSettingsMap(lsp_map)
     }
 
     fn worktree_settings_content(&self) -> WorktreeSettingsContent {

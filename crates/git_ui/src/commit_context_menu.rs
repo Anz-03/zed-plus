@@ -1,6 +1,9 @@
 use crate::{commit_view::CommitView, create_tag_at_commit};
-use git::Oid;
-use gpui::{Action, ClipboardItem, Entity, FocusHandle, SharedString, WeakEntity, Window, actions};
+use git::{Oid, repository::ResetMode};
+use gpui::{
+    Action, ClipboardItem, Entity, FocusHandle, PromptLevel, SharedString, WeakEntity, Window,
+    actions,
+};
 use project::{GIT_COMMAND_TASK_TAG, git_store::Repository};
 
 use task::{TaskContext, TaskVariables, VariableName};
@@ -169,6 +172,59 @@ pub(crate) fn commit_context_menu(
                         .log_err();
                 }
             })
+            .entry(
+                localization::localized_str!("Reset Current Branch to Commit…"),
+                None,
+                {
+                    let repository = repository.clone();
+                    let workspace = workspace.clone();
+                    let sha_short = sha_short.clone();
+                    move |window, cx| {
+                        let Some(repository) = repository.as_ref().and_then(WeakEntity::upgrade) else {
+                            return;
+                        };
+                        let answer = window.prompt(
+                            PromptLevel::Warning,
+                            &format!(
+                                "{} ({})",
+                                localization::localized_str!("Reset Current Branch to Commit"),
+                                sha_short
+                            ),
+                            Some(localization::localized_str!(
+                                "Choose how to reset the current branch to this commit:"
+                            )),
+                            &[
+                                localization::localized_str!("Soft (Keep changes staged)"),
+                                localization::localized_str!("Mixed (Keep changes unstaged)"),
+                                localization::localized_str!("Hard (Discard all changes)"),
+                                localization::localized_str!("Cancel"),
+                            ],
+                            cx,
+                        );
+                        let workspace = workspace.clone();
+                        window
+                            .spawn(cx, async move |cx| {
+                                let Ok(choice) = answer.await else {
+                                    return;
+                                };
+                                let mode = match choice {
+                                    0 => ResetMode::Soft,
+                                    1 => ResetMode::Mixed,
+                                    2 => ResetMode::Hard,
+                                    _ => return,
+                                };
+                                let reset_rx = repository
+                                    .update(cx, |repo, cx| repo.reset(sha.to_string(), mode, cx));
+                                if let Ok(Err(err)) = reset_rx.await {
+                                    let _ = workspace.update(cx, |workspace, cx| {
+                                        workspace.show_error(err, cx);
+                                    });
+                                }
+                            })
+                            .detach();
+                    }
+                },
+            )
             .when(source == CommitContextMenuSource::GitPanel, |menu| {
                 menu.entry(localization::localized_str!("Show in Git Graph"), None, move |window, cx| {
                     window.dispatch_action(

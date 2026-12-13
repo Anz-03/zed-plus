@@ -811,3 +811,25 @@ fn unparse(modifiers: &Modifiers, key: &str, os: OperatingSystem) -> String {
     result.push_str(&key);
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_option_shift_f_matches_shift_alt_f_with_macos_key_char() {
+        let typed = Keystroke {
+            modifiers: Modifiers {
+                alt: true,
+                shift: true,
+                ..Default::default()
+            },
+            key: "f".into(),
+            key_char: Some("Ï".into()),
+        };
+        let target = KeybindingKeystroke::from_keystroke(
+            Keystroke::parse("shift-alt-f").expect("valid shift-alt-f keystroke"),
+        );
+        assert!(typed.should_match(&target));
+    }
+}

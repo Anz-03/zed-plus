@@ -2919,6 +2919,34 @@ unsafe fn is_ime_input_source_active() -> bool {
     }
 }
 
+fn should_route_to_ime_before_keybindings(
+    keystroke: &Keystroke,
+    is_composing: bool,
+    is_ime_active: bool,
+    prefers_ime_for_printable_keys: bool,
+) -> bool {
+    if is_composing {
+        return true;
+    }
+
+    let has_shortcut_modifier = keystroke.modifiers.control
+        || keystroke.modifiers.alt
+        || keystroke.modifiers.function
+        || keystroke.modifiers.platform;
+    if has_shortcut_modifier {
+        return false;
+    }
+
+    let is_ime_printable_key = keystroke
+        .key_char
+        .as_ref()
+        .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
+        && is_ime_active
+        && prefers_ime_for_printable_keys;
+
+    is_ime_printable_key || keystroke.key_char.is_none()
+}
+
 extern "C" fn handle_key_event(
     this: &AnyObject,
     native_event: *mut AnyObject,
@@ -2966,41 +2994,22 @@ extern "C" fn handle_key_event(
 
             // If we're composing, send the key to the input handler first;
             // otherwise we only send to the input handler if we don't have a matching binding.
-            // The input handler may call `do_command_by_selector` if it doesn't know how to handle
-            // a key. If it does so, it will return YES so we won't send the key twice.
-            // We also do this for non-printing keys (like arrow keys and escape) as the IME menu
-            // may need them even if there is no marked text;
-            // however we skip keys with control or the input handler adds control-characters to the buffer.
-            // and keys with function, as the input handler swallows them.
-            // and keys with platform (Cmd), so that Cmd+key events (e.g. Cmd+`) are not
-            // consumed by the IME on non-QWERTY / dead-key layouts.
-            // We also send printable keys to the IME first when an IME input source (e.g. Japanese,
-            // Korean, Chinese) is active and the input handler accepts text input. This prevents
-            // multi-stroke keybindings like `jj` from intercepting keys that the IME should compose
-            // (e.g. typing 'ji' should produce 'じ', not 'jい'). If the IME doesn't handle the key,
-            // it calls `doCommandBySelector:` which routes it back to keybinding matching.
-            let is_ime_printable_key = !is_composing
-                && key_down_event
-                    .keystroke
-                    .key_char
-                    .as_ref()
-                    .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
-                && !key_down_event.keystroke.modifiers.control
-                && !key_down_event.keystroke.modifiers.function
-                && !key_down_event.keystroke.modifiers.platform
-                && unsafe { is_ime_input_source_active() }
+            // Skip keys with control, alt/Option, function, or platform/Cmd so shortcuts such as
+            // Option+Shift+F are matched before NSTextInputContext inserts characters like `Ï`.
+            // Unmatched Option combos still fall through to NSTextInputContext below.
+            let is_ime_active = !is_composing && unsafe { is_ime_input_source_active() };
+            let prefers_ime_for_printable_keys = is_ime_active
                 && with_input_handler(this, |input_handler| {
                     input_handler.query_prefers_ime_for_printable_keys()
                 })
                 .unwrap_or(false);
 
-            if is_composing
-                || is_ime_printable_key
-                || (key_down_event.keystroke.key_char.is_none()
-                    && !key_down_event.keystroke.modifiers.control
-                    && !key_down_event.keystroke.modifiers.function
-                    && !key_down_event.keystroke.modifiers.platform)
-            {
+            if should_route_to_ime_before_keybindings(
+                &key_down_event.keystroke,
+                is_composing,
+                is_ime_active,
+                prefers_ime_for_printable_keys,
+            ) {
                 {
                     let mut lock = window_state.as_ref().lock();
                     lock.keystroke_for_do_command = Some(key_down_event.keystroke.clone());
@@ -4388,5 +4397,63 @@ mod tests {
                 .expect("test screen description ivar")
                 .load::<*mut AnyObject>(screen)
         }
+    }
+
+    #[test]
+    fn option_shortcuts_bypass_ime_preemption_when_not_composing() {
+        let option_shift_f = Keystroke {
+            modifiers: Modifiers {
+                alt: true,
+                shift: true,
+                ..Default::default()
+            },
+            key: "f".into(),
+            key_char: Some("Ï".into()),
+        };
+        assert!(!should_route_to_ime_before_keybindings(
+            &option_shift_f,
+            false,
+            true,
+            true,
+        ));
+        assert!(should_route_to_ime_before_keybindings(
+            &option_shift_f,
+            true,
+            true,
+            true,
+        ));
+
+        let option_z = Keystroke {
+            modifiers: Modifiers::alt(),
+            key: "z".into(),
+            key_char: Some("Ω".into()),
+        };
+        assert!(!should_route_to_ime_before_keybindings(
+            &option_z, false, true, true,
+        ));
+
+        let option_e_dead_key = Keystroke {
+            modifiers: Modifiers::alt(),
+            key: "e".into(),
+            key_char: None,
+        };
+        assert!(!should_route_to_ime_before_keybindings(
+            &option_e_dead_key,
+            false,
+            true,
+            true,
+        ));
+
+        let plain_j = Keystroke {
+            modifiers: Modifiers::none(),
+            key: "j".into(),
+            key_char: Some("j".into()),
+        };
+        assert!(should_route_to_ime_before_keybindings(
+            &plain_j, false, true, true,
+        ));
+        assert!(!should_route_to_ime_before_keybindings(
+            &plain_j, false, false, true,
+        ));
     }
 }

@@ -278,6 +278,8 @@ pub struct SettingsContent {
 
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
+    pub ssh_panel: Option<SshPanelSettingsContent>,
+
     /// Configuration for Node-related features
     pub node: Option<NodeBinarySettings>,
 
@@ -436,7 +438,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         agent_servers, audio, auto_update, base_keymap, collaboration_panel, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
-        journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
+        journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel, ssh_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, which_key, vim, modeline_lines, ui_locale, feature_flags,
         instrumentation,
@@ -1255,6 +1257,23 @@ pub enum HourFormat {
 
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SshPanelSettingsContent {
+    /// Whether to show the SSH panel button in the status bar.
+    ///
+    /// Default: true
+    pub button: Option<bool>,
+    /// Customize default width (in pixels) taken by SSH panel.
+    ///
+    /// Default: 240
+    pub default_width: Option<PixelSetting>,
+    /// The position of the SSH panel.
+    ///
+    /// Default: left
+    pub dock: Option<DockSide>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct OutlinePanelSettingsContent {
     /// Whether to show the outline panel button in the status bar.
     ///
@@ -1449,6 +1468,10 @@ pub struct RemoteSettingsContent {
     pub wsl_connections: Option<Vec<WslConnection>>,
     pub dev_container_connections: Option<Vec<DevContainerConnection>>,
     pub read_ssh_config: Option<bool>,
+    /// Threshold in MB below which single-file remote transfers use the fast RPC channel.
+    ///
+    /// Default: 5
+    pub ssh_fast_transfer_threshold_mb: Option<u64>,
     pub use_podman: Option<bool>,
     /// Whether to build dev container images with BuildKit.
     ///

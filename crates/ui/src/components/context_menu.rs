@@ -1,3 +1,4 @@
+use gpui::AnimationExt as _;
 use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, List, ListItem, ListItemSpacing,
     ListSeparator, ListSubHeader, Tooltip,
@@ -1594,6 +1595,7 @@ impl ContextMenu {
                     .child(
                         ListItem::new(ix)
                             .inset(true)
+                            .menu_item(true)
                             .spacing(self.spacing)
                             .when(selectable, |item| item.aria_role(Role::MenuItem))
                             .when(is_active_descendant(selectable), |item| {
@@ -1744,6 +1746,7 @@ impl ContextMenu {
             .child(
                 ListItem::new(ix)
                     .inset(true)
+                    .menu_item(true)
                     .spacing(self.spacing)
                     .disabled(disabled)
                     .aria_role(Role::MenuItem)
@@ -1923,16 +1926,30 @@ impl ContextMenu {
 
         let icon_color = if *disabled {
             Color::Muted
+        } else if is_active_descendant {
+            Color::Custom(gpui::white())
         } else if toggle.is_some() {
             icon_color.unwrap_or(Color::Accent)
         } else {
             icon_color.unwrap_or(Color::Default)
         };
 
-        let label_color = if *disabled {
-            Color::Disabled
-        } else {
-            Color::Default
+        let render_label = || {
+            if *disabled {
+                Label::new(label.clone())
+                    .color(Color::Disabled)
+                    .truncate()
+                    .into_any_element()
+            } else {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_ui(cx)
+                    .when(is_active_descendant, |this| this.text_color(gpui::white()))
+                    .group_hover("label_container", |style| style.text_color(gpui::white()))
+                    .child(label.clone())
+                    .into_any_element()
+            }
         };
 
         let label_element = if let Some(custom_path) = custom_icon_path {
@@ -1948,7 +1965,7 @@ impl ContextMenu {
                         )
                     },
                 )
-                .child(Label::new(label.clone()).color(label_color).truncate())
+                .child(render_label())
                 .when(*icon_position == IconPosition::End, |flex| {
                     flex.child(
                         Icon::from_path(custom_path.clone())
@@ -1970,7 +1987,7 @@ impl ContextMenu {
                         )
                     },
                 )
-                .child(Label::new(label.clone()).color(label_color).truncate())
+                .child(render_label())
                 .when(*icon_position == IconPosition::End, |flex| {
                     flex.child(
                         Icon::from_external_svg(custom_icon_svg.clone())
@@ -1984,18 +2001,31 @@ impl ContextMenu {
                 .gap_1p5()
                 .when(
                     *icon_position == IconPosition::Start && toggle.is_none(),
-                    |flex| flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color)),
+                    |flex| {
+                        flex.child(
+                            Icon::new(*icon_name)
+                                .size(*icon_size)
+                                .color(icon_color)
+                                .when(!*disabled, |icon| {
+                                    icon.group_hover_color(Color::Custom(gpui::white()))
+                                }),
+                        )
+                    },
                 )
-                .child(Label::new(label.clone()).color(label_color).truncate())
+                .child(render_label())
                 .when(*icon_position == IconPosition::End, |flex| {
-                    flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color))
+                    flex.child(
+                        Icon::new(*icon_name)
+                            .size(*icon_size)
+                            .color(icon_color)
+                            .when(!*disabled, |icon| {
+                                icon.group_hover_color(Color::Custom(gpui::white()))
+                            }),
+                    )
                 })
                 .into_any_element()
         } else {
-            Label::new(label.clone())
-                .color(label_color)
-                .truncate()
-                .into_any_element()
+            render_label()
         };
 
         let aside_trigger_bounds = self.aside_trigger_bounds.clone();
@@ -2034,6 +2064,7 @@ impl ContextMenu {
                 ListItem::new(ix)
                     .group_name("label_container")
                     .inset(true)
+                    .menu_item(true)
                     .spacing(self.spacing)
                     .disabled(*disabled)
                     .aria_role(if toggle.is_some() {
@@ -2357,6 +2388,8 @@ impl Render for ContextMenu {
                 .font_family(ui_font_family.clone())
                 .line_height(line_height)
                 .elevation_2(cx)
+                .rounded_lg()
+                .py_1()
                 .w_full()
                 .p_2()
                 .overflow_hidden()
@@ -2537,6 +2570,15 @@ impl Render for ContextMenu {
                             .child(render_aside(aside, cx))
                     }))
                 })
+                .with_animation(
+                    ("context-menu-enter", cx.entity_id()),
+                    gpui::Animation::new(std::time::Duration::from_millis(85))
+                        .with_easing(gpui::ease_out_quint()),
+                    |el, delta| {
+                        el.opacity(0.2 + 0.8 * delta)
+                            .mt(px(-3.0 * (1.0 - delta)))
+                    },
+                )
         } else {
             v_flex()
                 .w_full()
@@ -2545,6 +2587,15 @@ impl Render for ContextMenu {
                 .justify_end()
                 .children(aside.map(|(_, aside)| render_aside(aside, cx)))
                 .child(render_menu(cx, window))
+                .with_animation(
+                    ("context-menu-enter-stacked", cx.entity_id()),
+                    gpui::Animation::new(std::time::Duration::from_millis(85))
+                        .with_easing(gpui::ease_out_quint()),
+                    |el, delta| {
+                        el.opacity(0.2 + 0.8 * delta)
+                            .mt(px(-3.0 * (1.0 - delta)))
+                    },
+                )
         }
     }
 }

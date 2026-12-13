@@ -980,6 +980,142 @@ pub struct GitGraph {
 }
 
 impl GitGraph {
+    fn collect_branch_filter_options(&self, cx: &App) -> Vec<SharedString> {
+        let mut branches = std::collections::BTreeSet::<String>::new();
+        if let Some(repo) = self.get_repository(cx) {
+            if let Some(current_branch) = repo.read(cx).branch.as_ref() {
+                branches.insert(current_branch.name().to_string());
+            }
+        }
+        for entry in &self.graph_data.commits {
+            for ref_name in &entry.data.ref_names {
+                let name = ref_name.as_ref();
+                if name == "HEAD" || name.starts_with("refs/tags/") || name.ends_with("/HEAD") {
+                    continue;
+                }
+                if let Some(local) = name.strip_prefix("refs/heads/") {
+                    branches.insert(local.to_string());
+                } else if let Some(remote) = name.strip_prefix("refs/remotes/") {
+                    branches.insert(remote.to_string());
+                } else if !name.starts_with("tag: ") {
+                    branches.insert(name.to_string());
+                }
+            }
+        }
+        if let LogSource::Branch(selected) = &self.log_source {
+            branches.insert(selected.to_string());
+        }
+        branches.into_iter().map(SharedString::from).collect()
+    }
+
+    fn render_branch_filter_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current_label: SharedString = match &self.log_source {
+            LogSource::All => localization::localized_str!("All Branches").into(),
+            LogSource::Branch(branch) => branch.clone(),
+            LogSource::Sha(sha) => sha.display_short().into(),
+            LogSource::Path(path) => path.as_unix_str().to_string().into(),
+        };
+        let is_all = matches!(self.log_source, LogSource::All);
+        let selected_branch = match &self.log_source {
+            LogSource::Branch(branch) => Some(branch.clone()),
+            _ => None,
+        };
+        let branches = self.collect_branch_filter_options(cx);
+        let this = cx.weak_entity();
+
+        h_flex()
+            .gap_1p5()
+            .items_center()
+            .flex_none()
+            .child(
+                Label::new(format!("{}:", localization::localized_str!("Branches")))
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .child(
+                ui::PopoverMenu::new("git-graph-branch-filter")
+                    .anchor(Anchor::TopLeft)
+                    .trigger(
+                        ui::ButtonLike::new("git-graph-branch-filter-btn")
+                            .style(ButtonStyle::Transparent)
+                            .size(ButtonSize::Compact)
+                            .child(
+                                h_flex()
+                                    .h(px(22.))
+                                    .px_2()
+                                    .gap_1()
+                                    .items_center()
+                                    .rounded(px(2.))
+                                    .bg(cx.theme().colors().editor_background)
+                                    .border_1()
+                                    .border_color(cx.theme().colors().border_variant)
+                                    .hover(|s| s.border_color(cx.theme().colors().border))
+                                    .child(
+                                        Icon::new(IconName::GitBranch)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    )
+                                    .child(
+                                        Label::new(current_label)
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Default),
+                                    )
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                            ),
+                    )
+                    .menu(move |window, cx| {
+                        let this = this.clone();
+                        let branches = branches.clone();
+                        let selected_branch = selected_branch.clone();
+                        Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                            menu = menu.toggleable_entry(
+                                localization::localized_str!("All Branches"),
+                                is_all,
+                                IconPosition::Start,
+                                None,
+                                {
+                                    let this = this.clone();
+                                    move |_, cx| {
+                                        let _ = this.update(cx, |graph, cx| {
+                                            if !matches!(graph.log_source, LogSource::All) {
+                                                graph.log_source = LogSource::All;
+                                                graph.invalidate_state(cx);
+                                            }
+                                        });
+                                    }
+                                },
+                            );
+                            if !branches.is_empty() {
+                                menu = menu.separator();
+                                for branch in branches {
+                                    let is_selected = selected_branch.as_ref() == Some(&branch);
+                                    let this = this.clone();
+                                    let branch_for_click = branch.clone();
+                                    menu = menu.toggleable_entry(
+                                        branch,
+                                        is_selected,
+                                        IconPosition::Start,
+                                        None,
+                                        move |_, cx| {
+                                            let branch = branch_for_click.clone();
+                                            let _ = this.update(cx, |graph, cx| {
+                                                graph.log_source = LogSource::Branch(branch);
+                                                graph.invalidate_state(cx);
+                                            });
+                                        },
+                                    );
+                                }
+                            }
+                            menu
+                        }))
+                    }),
+            )
+    }
+
     fn invalidate_state(&mut self, cx: &mut Context<Self>) {
         if self.pending_select_sha.is_none() {
             self.pending_select_sha = self.selected_commit_sha;
@@ -2429,8 +2565,11 @@ impl GitGraph {
             .tab_group()
             .tab_stop(false)
             .w_full()
-            .p_1p5()
-            .gap_1p5()
+            .py(DynamicSpacing::Base06.rems(cx))
+            .px(DynamicSpacing::Base08.rems(cx))
+            .gap_2()
+            .items_center()
+            .bg(color.toolbar_background)
             .border_b_1()
             .border_color(color.border_variant)
             .child(
@@ -2473,7 +2612,8 @@ impl GitGraph {
             )
             .child(
                 h_flex()
-                    .min_w_64()
+                    .flex_none()
+                    .items_center()
                     .gap_1()
                     .child({
                         let focus_handle = self.focus_handle.clone();
@@ -2553,7 +2693,18 @@ impl GitGraph {
                                     )
                                 },
                             ),
-                    ),
+                    )
+                    .when(!self.is_path_history(), |this| {
+                        let divider_color = cx.theme().colors().border_variant;
+                        this.child(
+                            div()
+                                .w(px(1.))
+                                .h(px(14.))
+                                .mx_1()
+                                .bg(divider_color),
+                        )
+                        .child(self.render_branch_filter_bar(cx))
+                    }),
             )
     }
 
@@ -4306,7 +4457,7 @@ impl Render for GitGraph {
                 v_flex()
                     .size_full()
                     .child(self.render_search_bar(cx))
-                    .child(div().flex_1().child(content)),
+                    .child(div().flex_1().min_h_0().child(content)),
             )
             .children(self.context_menu.as_ref().map(|context_menu| {
                 deferred(

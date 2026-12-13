@@ -243,26 +243,33 @@ pub fn load_bundled_themes(registry: &ThemeRegistry) {
 
 /// Loads the icon themes bundled with the Zed binary into the registry.
 pub fn load_bundled_icon_themes(registry: &ThemeRegistry) {
-    let icon_theme_path = std::path::Path::new("icons/material/material-icon-theme.json");
-    let icons_root_dir = std::path::Path::new("icons/material");
-    let Some(contents) = registry
-        .assets()
-        .load("icons/material/material-icon-theme.json")
-        .log_err()
-        .flatten()
-    else {
-        return;
-    };
+    let bundled_icon_themes = [
+        ("icons/material/material-icon-theme.json", "icons/material"),
+        ("icons/seti/vs-seti-icon-theme.json", "icons/seti"),
+    ];
 
-    registry
-        .load_icon_theme(icon_theme_path, icons_root_dir, contents.into_owned())
-        .with_context(|| {
-            format!(
-                "failed to load bundled icon theme at path \"{}\"",
-                icon_theme_path.display()
-            )
-        })
-        .log_err();
+    for (icon_theme_path_str, icons_root_dir_str) in bundled_icon_themes {
+        let icon_theme_path = std::path::Path::new(icon_theme_path_str);
+        let icons_root_dir = std::path::Path::new(icons_root_dir_str);
+        let Some(contents) = registry
+            .assets()
+            .load(icon_theme_path_str)
+            .log_err()
+            .flatten()
+        else {
+            continue;
+        };
+
+        registry
+            .load_icon_theme(icon_theme_path, icons_root_dir, contents.into_owned())
+            .with_context(|| {
+                format!(
+                    "failed to load bundled icon theme at path \"{}\"",
+                    icon_theme_path.display()
+                )
+            })
+            .log_err();
+    }
 }
 
 /// Loads a user theme from the given bytes into the registry.

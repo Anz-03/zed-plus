@@ -2126,7 +2126,7 @@ impl PickerDelegate for FileFinderDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        localization::localized_str!("Search project files...").into()
+        localization::localized_str!("Search project files... (type '>' for commands)").into()
     }
 
     fn searchbar_trailer(
@@ -2211,6 +2211,15 @@ impl PickerDelegate for FileFinderDelegate {
     ) -> Task<()> {
         let debounce_refresh = mem::take(&mut self.debounce_next_refresh);
         let raw_query = raw_query.trim();
+
+        if raw_query.starts_with('>') {
+            let finder = self.file_finder.clone();
+            window.defer(cx, move |window, cx| {
+                finder.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                window.dispatch_action(zed_actions::command_palette::Toggle.boxed_clone(), cx);
+            });
+            return Task::ready(());
+        }
 
         let (raw_query, diff_prefix) = match raw_query.split_once(['/', '\\']) {
             Some((".", remainder)) => (remainder, None),

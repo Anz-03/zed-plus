@@ -2817,7 +2817,7 @@ impl Pane {
     ) -> Option<AnyElement> {
         let icon = item
             .tab_icon(window, cx)?
-            .size(IconSize::Small)
+            .size(IconSize::Medium)
             .color(Color::Muted);
 
         let item_diagnostic = item

@@ -7,8 +7,8 @@
   // - "system": Use the theme that corresponds to the system's appearance
   // - "light": Use the theme indicated by the "light" field
   // - "dark": Use the theme indicated by the "dark" field
-  "theme": "GitHub Light",
-  "icon_theme": "Material Icon Theme",
+  "theme": "VS Code Light Modern",
+  "icon_theme": "VS Code Seti (Light)",
   // The name of a base set of key bindings to use.
   // This setting can take the following values:
   //
@@ -53,7 +53,7 @@
   // You can set this to ".SystemUIFont" to use the system font
   // ".ZedSans" currently aliases to "IBM Plex Sans", but this may
   // change in the future
-  "ui_font_family": ".ZedSans",
+  "ui_font_family": ".SystemUIFont",
   // Set the UI's font fallbacks, this will be merged with the platform's
   // default font fallbacks.
   "ui_font_fallbacks": null,
@@ -65,7 +65,7 @@
   // The weight of the UI font in standard CSS units from 100 to 900.
   "ui_font_weight": 400,
   // The default font size for text in the UI
-  "ui_font_size": 14,
+  "ui_font_size": 16,
   // The font family for agent responses in the agent panel. Falls back to the UI font family if unset.
   "agent_ui_font_family": null,
   // The default font size for agent responses in the agent panel. Falls back to the UI font size if unset.
@@ -121,7 +121,7 @@
     // The font weight for headings in the markdown preview, in CSS units from 100 to 900.
     "heading_font_weight": 600,
     // Whether to automatically open Markdown files in the preview.
-    "open_markdown_files_in_preview": false,
+    "open_markdown_files_in_preview": true,
     // Whether to limit the width of the rendered markdown content. When
     // enabled, content is constrained to `max_width` and centered
     // horizontally within the preview pane.
@@ -901,7 +901,7 @@
     //   "chevron"
     // 3. A disclosure chevron followed by a folder icon, with no chevron on empty folders in local projects:
     //   "both"
-    "folder_indicator": "icon",
+    "folder_indicator": "chevron",
     // Whether to show the git status in the project panel.
     "git_status": true,
     // Amount of indentation for nested items.
@@ -935,7 +935,7 @@
       "show": null,
       // Whether to allow horizontal scrolling in the project panel.
       // When false, the view is locked to the leftmost position and long file names are clipped.
-      "horizontal_scroll": true,
+      "horizontal_scroll": false,
     },
     // Which files containing diagnostic errors/warnings to mark in the project panel.
     // This setting can take the following three values:
@@ -1016,6 +1016,14 @@
       // Whether to automatically open files dropped from external sources.
       "on_drop": true,
     },
+  },
+  "ssh_panel": {
+    // Whether to show the SSH panel button in the status bar
+    "button": true,
+    // Default width of the SSH panel.
+    "default_width": 240,
+    // Where to dock the SSH panel. Can be 'left' or 'right'.
+    "dock": "left"
   },
   "outline_panel": {
     // Whether to show the outline panel button in the status bar
@@ -1107,12 +1115,12 @@
     // Style of the git status indicator in the panel.
     //
     // Choices: label_color, icon
-    // Default: icon
-    "status_style": "icon",
+    // Default: label_color
+    "status_style": "label_color",
     // Whether to show file icons in the git panel.
     //
-    // Default: false
-    "file_icons": false,
+    // Default: true
+    "file_icons": true,
     // What to show for directories in the git panel.
     //
     // 1. A folder icon:
@@ -1134,8 +1142,8 @@
     "sort_by": "path",
     // How to group entries in the git panel.
     //
-    // Default: status
-    "group_by": "status",
+    // Default: staging
+    "group_by": "staging",
     // Whether to collapse untracked files in the diff panel.
     //
     // Default: false
@@ -1161,8 +1169,8 @@
     },
     // Whether to show the addition/deletion change count next to each file in the Git panel.
     //
-    // Default: true
-    "diff_stats": true,
+    // Default: false
+    "diff_stats": false,
     // Maximum length of the commit message title before a warning is shown.
     // Set to 0 to disable.
     //
@@ -1501,7 +1509,7 @@
     // Whether or not to show the tab bar in the editor
     "show": true,
     // Whether or not to show the navigation history buttons.
-    "show_nav_history_buttons": true,
+    "show_nav_history_buttons": false,
     // Whether or not to show the tab bar buttons.
     "show_tab_bar_buttons": true,
     // Whether or not to show pinned tabs in a separate row.
@@ -2086,9 +2094,9 @@
     // Whether to show the cursor position button in the status bar.
     "cursor_position_button": true,
     // Whether to show active line endings button in the status bar.
-    "line_endings_button": false,
+    "line_endings_button": true,
     // Control when to show the active encoding in the status bar.
-    "active_encoding_button": "non_utf8",
+    "active_encoding_button": "enabled",
     // Whether to show an indicator while multi-stroke input is pending.
     // If the input has a timeout, a countdown is shown and hovering pauses it.
     // Its binding preview popover is disabled when "which_key.enabled" is true.
@@ -3021,6 +3029,8 @@
   "ssh_connections": [],
   // Whether to read ~/.ssh/config for ssh connection sources.
   "read_ssh_config": true,
+  // Threshold in MB below which single-file remote transfers use the fast RPC channel.
+  "ssh_fast_transfer_threshold_mb": 5,
   // Default timeout in seconds for all context server tool calls.
   // Individual servers can override this in their configuration.
   // Examples:
@@ -3040,7 +3050,7 @@
     "stepping_granularity": "line",
     "save_breakpoints": true,
     "timeout": 2000,
-    "dock": "bottom",
+    "dock": "left",
     "default_width": 300,
     "default_height": 300,
     "log_dap_communications": true,
@@ -3095,34 +3105,4 @@
       "enabled": false,
     },
   },
-  "experimental.theme_overrides": {
-    "syntax": {
-      "variable": { "color": "#001080" },
-      "variable.parameter": { "color": "#795E26" },
-      "variable.special": { "color": "#0000FF" },
-      "property": { "color": "#0070C1" },
-      "enum": { "color": "#0070C1" },
-      "constant": { "color": "#0070C1" },
-      "constant.builtin": { "color": "#0000FF" },
-      "type": { "color": "#267F99" },
-      "type.builtin": { "color": "#0000FF" },
-      "namespace": { "color": "#267F99" },
-      "constructor": { "color": "#267F99" },
-      "function": { "color": "#795E26" },
-      "function.method": { "color": "#795E26" },
-      "function.macro": { "color": "#800080" },
-      "preproc": { "color": "#AF00DB" },
-      "keyword": { "color": "#AF00DB" },
-      "keyword.operator": { "color": "#0000FF" },
-      "operator": { "color": "#383A42" },
-      "string": { "color": "#A31515" },
-      "string.escape": { "color": "#EE0000" },
-      "string.regex": { "color": "#811F3F" },
-      "number": { "color": "#098658" },
-      "comment": { "color": "#008000", "font_style": "italic" },
-      "comment.doc": { "color": "#008000", "font_style": "italic" },
-      "punctuation.bracket": { "color": "#0431FA" },
-      "punctuation.delimiter": { "color": "#6E7781" }
-    }
-  }
 }

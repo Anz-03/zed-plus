@@ -1,3 +1,4 @@
+use gpui::AnimationExt as _;
 use gpui::{
     AnyView, App, DismissEvent, Entity, EventEmitter, FocusHandle, Global, ManagedView,
     MouseButton, Subscription, WeakFocusHandle,
@@ -301,7 +302,7 @@ impl Render for ModalLayer {
             .child(
                 v_flex()
                     .h(px(0.0))
-                    .top_20()
+                    .top(px(34.))
                     .items_center()
                     .track_focus(&active_modal.focus_handle)
                     .child(
@@ -310,7 +311,16 @@ impl Render for ModalLayer {
                             .child(active_modal.modal.view())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
-                            }),
+                            })
+                            .with_animation(
+                                ("modal-enter", active_modal.modal.view().entity_id()),
+                                gpui::Animation::new(std::time::Duration::from_millis(90))
+                                    .with_easing(gpui::ease_out_quint()),
+                                |el, delta| {
+                                    el.opacity(0.25 + 0.75 * delta)
+                                        .mt(px(-4.0 * (1.0 - delta)))
+                                },
+                            ),
                     ),
             )
             .into_any_element()

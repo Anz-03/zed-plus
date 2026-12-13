@@ -257,13 +257,30 @@ impl Registry {
             if let Some(rendered) = render_segments(segments, args) {
                 return rendered;
             }
-            return source.to_owned();
+            return render_source_without_registry(source, args);
         }
         if let Some(segments) = self.source_formats.get(source) {
-            return render_segments(segments, args).unwrap_or_else(|| source.to_owned());
+            return render_segments(segments, args)
+                .unwrap_or_else(|| render_source_without_registry(source, args));
         }
-        source.to_owned()
+        let template = self
+            .messages
+            .get(source)
+            .map(|translation| translation.as_ref())
+            .unwrap_or(source);
+        substitute_template_args(template, args)
     }
+}
+
+fn substitute_template_args(template: &str, args: &[(&'static str, String)]) -> String {
+    let mut output = template.to_owned();
+    for (key, value) in args {
+        let placeholder = format!("{{{key}}}");
+        if output.contains(&placeholder) {
+            output = output.replace(&placeholder, value);
+        }
+    }
+    output
 }
 
 pub fn initialize(request: InitRequest<'_>) -> &'static InitOutcome {

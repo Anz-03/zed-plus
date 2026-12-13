@@ -15,6 +15,7 @@ pub mod manifest_tree;
 pub mod prettier_store;
 pub mod project_search;
 pub mod project_settings;
+pub mod remote_transfer;
 pub mod search;
 pub mod task_inventory;
 pub mod task_store;

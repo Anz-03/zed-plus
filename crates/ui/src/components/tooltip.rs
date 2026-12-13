@@ -1,3 +1,4 @@
+use gpui::AnimationExt as _;
 use std::borrow::Borrow;
 use std::rc::Rc;
 
@@ -185,23 +186,31 @@ impl Tooltip {
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        tooltip_container(cx, |el, _| {
-            el.child(
-                h_flex()
-                    .gap_4()
-                    .child(div().max_w_72().child(self.title.clone()))
-                    .when_some(self.key_binding.clone(), |this, key_binding| {
-                        this.justify_between().child(key_binding)
-                    }),
-            )
-            .when_some(self.meta.clone(), |this, meta| {
-                this.child(
-                    div()
-                        .max_w_72()
-                        .child(Label::new(meta).size(LabelSize::Small).color(Color::Muted)),
+        let entity_id = cx.entity_id();
+        div()
+            .child(tooltip_container(cx, |el, _| {
+                el.child(
+                    h_flex()
+                        .gap_4()
+                        .child(div().max_w_72().child(self.title.clone()))
+                        .when_some(self.key_binding.clone(), |this, key_binding| {
+                            this.justify_between().child(key_binding)
+                        }),
                 )
-            })
-        })
+                .when_some(self.meta.clone(), |this, meta| {
+                    this.child(
+                        div()
+                            .max_w_72()
+                            .child(Label::new(meta).size(LabelSize::Small).color(Color::Muted)),
+                    )
+                })
+            }))
+            .with_animation(
+                ("tooltip-enter", entity_id),
+                gpui::Animation::new(std::time::Duration::from_millis(85))
+                    .with_easing(gpui::ease_out_quint()),
+                |el, delta| el.opacity(delta),
+            )
     }
 }
 

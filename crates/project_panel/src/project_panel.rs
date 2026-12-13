@@ -152,6 +152,7 @@ pub struct ProjectPanel {
     folded_directory_drag_target: Option<FoldedDirectoryDragTarget>,
     drag_target_entry: Option<DragTarget>,
     marked_entries: Vec<SelectedEntry>,
+    selected_compare_path: Option<PathBuf>,
     selection: Option<SelectedEntry>,
     context_menu: Option<DeployedContextMenu>,
     filename_editor: Entity<Editor>,
@@ -170,6 +171,7 @@ pub struct ProjectPanel {
     last_reported_update: Instant,
     update_visible_entries_task: UpdateVisibleEntriesTask,
     undo_manager: UndoManager,
+    last_download_dir: Option<PathBuf>,
     state: State,
     timeline: Entity<timeline::TimelineView>,
     timeline_height: Pixels,
@@ -415,6 +417,14 @@ actions!(
         Paste,
         /// Downloads the selected remote file
         DownloadFromRemote,
+        /// Downloads the selected remote file or folder directly to ~/Downloads
+        DownloadToDownloads,
+        /// Downloads the selected remote file and opens it with the local default app
+        DownloadAndOpenLocal,
+        /// Uploads local files to the selected remote directory
+        UploadFiles,
+        /// Uploads a local folder to the selected remote directory
+        UploadFolder,
         /// Renames the selected file or directory.
         Rename,
         /// Opens the selected file in the editor.
@@ -457,6 +467,10 @@ actions!(
         SelectPrevDirectory,
         /// Opens a diff view to compare two marked files.
         CompareMarkedFiles,
+        /// Marks the selected file as the base for two-step comparison.
+        SelectForCompare,
+        /// Compares the selected file against the previously selected base file.
+        CompareWithSelected,
         /// Undoes the last file operation.
         Undo,
         /// Redoes the last undone file operation.
@@ -516,7 +530,24 @@ impl FoldedAncestors {
     }
 }
 
+#[derive(Clone, Debug)]
+struct RemoteTransferSettings {
+    fast_threshold_mb: u64,
+}
+
+impl Settings for RemoteTransferSettings {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        Self {
+            fast_threshold_mb: content
+                .remote
+                .ssh_fast_transfer_threshold_mb
+                .unwrap_or(project::remote_transfer::DEFAULT_FAST_TRANSFER_THRESHOLD_MB),
+        }
+    }
+}
+
 pub fn init(cx: &mut App) {
+    RemoteTransferSettings::register(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<ProjectPanel>(window, cx);
@@ -906,6 +937,7 @@ impl ProjectPanel {
                 folded_directory_drag_target: None,
                 drag_target_entry: None,
                 marked_entries: Default::default(),
+                selected_compare_path: None,
                 selection: None,
                 context_menu: None,
                 filename_editor,
@@ -939,6 +971,7 @@ impl ProjectPanel {
                     project.read(cx).is_via_collab(),
                     &cx,
                 ),
+                last_download_dir: None,
                 timeline: cx.new(|cx| {
                     timeline::TimelineView::new(project.clone(), workspace.weak_handle(), true, cx)
                 }),
@@ -1190,6 +1223,12 @@ impl ProjectPanel {
                 && (cfg!(target_os = "windows")
                     || (settings.hide_root && visible_worktrees_count == 1));
             let should_show_compare = !is_dir && self.file_abs_paths_to_diff(cx).is_some();
+            let current_abs_path = (!is_dir).then(|| worktree.absolutize(&entry.path));
+            let can_compare_with_selected = current_abs_path.as_ref().is_some_and(|p| {
+                self.selected_compare_path
+                    .as_ref()
+                    .is_some_and(|selected| selected != p)
+            });
 
             let (has_git_repo, has_history) = {
                 let project_path = project::ProjectPath {
@@ -1250,9 +1289,24 @@ impl ProjectPanel {
                             .when(is_foldable, |menu| {
                                 menu.action(localization::localized_str!("Fold Directory"), Box::new(FoldDirectory))
                             })
-                            .when(should_show_compare, |menu| {
+                            .when(!is_dir, |menu| {
                                 menu.separator()
-                                    .action(localization::localized_str!("Compare Marked Files"), Box::new(CompareMarkedFiles))
+                                    .action(
+                                        localization::localized_str!("Select for Compare"),
+                                        Box::new(SelectForCompare),
+                                    )
+                                    .when(can_compare_with_selected, |menu| {
+                                        menu.action(
+                                            localization::localized_str!("Compare with Selected"),
+                                            Box::new(CompareWithSelected),
+                                        )
+                                    })
+                            })
+                            .when(should_show_compare, |menu| {
+                                menu.action(
+                                    localization::localized_str!("Compare Marked Files"),
+                                    Box::new(CompareMarkedFiles),
+                                )
                             })
                             .separator()
                             .action(localization::localized_str!("Cut"), Box::new(Cut))
@@ -1267,8 +1321,31 @@ impl ProjectPanel {
                                     .action_disabled_when(!can_redo, localization::localized_str!("Redo"), Box::new(Redo))
                             })
                             .when(is_remote, |menu| {
+                                let single_file_selected =
+                                    !is_dir && self.effective_entries().len() == 1;
                                 menu.separator()
-                                    .action(localization::localized_str!("Download..."), Box::new(DownloadFromRemote))
+                                    .action(
+                                        localization::localized_str!("Upload Files..."),
+                                        Box::new(UploadFiles),
+                                    )
+                                    .action(
+                                        localization::localized_str!("Upload Folder..."),
+                                        Box::new(UploadFolder),
+                                    )
+                                    .action(
+                                        localization::localized_str!("Download..."),
+                                        Box::new(DownloadFromRemote),
+                                    )
+                                    .action(
+                                        localization::localized_str!("Download to Downloads"),
+                                        Box::new(DownloadToDownloads),
+                                    )
+                                    .when(single_file_selected, |menu| {
+                                        menu.action(
+                                            localization::localized_str!("Open in Local Default App"),
+                                            Box::new(DownloadAndOpenLocal),
+                                        )
+                                    })
                             })
                             .separator()
                             .action(localization::localized_str!("Copy Path"), Box::new(zed_actions::workspace::CopyPath))
@@ -3950,16 +4027,108 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let initial_dir = self
+            .last_download_dir
+            .clone()
+            .or_else(default_downloads_dir);
+        let destination_dir = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(localization::localized_str!("Download").into()),
+        });
+        let _ = initial_dir;
+
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = destination_dir.await
+                && let Some(dest_dir) = paths.pop()
+            {
+                this.update_in(cx, |this, window, cx| {
+                    this.last_download_dir = Some(dest_dir.clone());
+                    this.start_remote_download(dest_dir, None, window, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn download_to_downloads(
+        &mut self,
+        _: &DownloadToDownloads,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(downloads_dir) = default_downloads_dir() else {
+            return;
+        };
+        self.last_download_dir = Some(downloads_dir.clone());
+        self.start_remote_download(downloads_dir, None, window, cx);
+    }
+
+    fn download_and_open_local(
+        &mut self,
+        _: &DownloadAndOpenLocal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selected) = self.effective_entries().into_iter().next() else {
+            return;
+        };
+        let project = self.project.read(cx);
+        let Some(worktree) = project.worktree_for_id(selected.worktree_id, cx) else {
+            return;
+        };
+        let Some(entry) = worktree.read(cx).entry_for_id(selected.entry_id) else {
+            return;
+        };
+        if !entry.is_file() {
+            return;
+        }
+        let host_key = project
+            .remote_client()
+            .map(|rc| sanitize_path_component(&rc.read(cx).connection_options().host_key()))
+            .unwrap_or_else(|| "remote".to_string());
+        let cache_base = remote_open_cache_dir()
+            .join(host_key)
+            .join(entry.path.as_unix_str());
+        let Some(dest_dir) = cache_base.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        self.start_remote_download(dest_dir, Some(cache_base), window, cx);
+    }
+
+    fn start_remote_download(
+        &mut self,
+        dest_dir: PathBuf,
+        open_local_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use futures::StreamExt as _;
+        use project::remote_transfer::{
+            HighSpeedTransferSpec, TransferCancelHandle, TransferItemMeta,
+            download_via_high_speed_channel, format_bytes, format_speed,
+            should_use_fast_channel, threshold_bytes_from_mb,
+        };
+
         let entries = self.effective_entries();
         if entries.is_empty() {
             return;
         }
 
         let project = self.project.read(cx);
+        let threshold_bytes =
+            threshold_bytes_from_mb(RemoteTransferSettings::get_global(cx).fast_threshold_mb);
+        let ssh_transport = project
+            .remote_client()
+            .and_then(|rc| rc.read(cx).ssh_transport_args());
 
-        // Collect file entries with their worktree_id, path, and relative path for destination
-        // For directories, we collect all files under them recursively
-        let mut files_to_download: Vec<(WorktreeId, Arc<RelPath>, PathBuf)> = Vec::new();
+        let mut rpc_files: Vec<(WorktreeId, Arc<RelPath>, PathBuf)> = Vec::new();
+        let mut remote_abs_paths: Vec<String> = Vec::new();
+        let mut metas: Vec<TransferItemMeta> = Vec::new();
+        let mut total_bytes: u64 = 0;
+        let mut display_label = String::new();
 
         for selected in entries.iter() {
             let Some(worktree) = project.worktree_for_id(selected.worktree_id, cx) else {
@@ -3970,37 +4139,53 @@ impl ProjectPanel {
                 continue;
             };
 
+            if display_label.is_empty() {
+                display_label = entry
+                    .path
+                    .file_name()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "files".to_string());
+            }
+
+            let root_abs = worktree.abs_path().to_string_lossy().into_owned();
+            let remote_abs = if entry.path.is_empty() {
+                root_abs
+            } else {
+                format!(
+                    "{}/{}",
+                    root_abs.trim_end_matches('/'),
+                    entry.path.as_unix_str()
+                )
+            };
+            remote_abs_paths.push(remote_abs);
+
             if entry.is_file() {
-                // Single file: use just the filename
+                total_bytes = total_bytes.saturating_add(entry.size);
+                metas.push(TransferItemMeta {
+                    is_dir: false,
+                    size_bytes: entry.size,
+                });
                 let filename = entry
                     .path
                     .file_name()
                     .map(str::to_string)
                     .unwrap_or_default();
-                files_to_download.push((
-                    selected.worktree_id,
-                    entry.path.clone(),
-                    PathBuf::from(filename),
-                ));
+                rpc_files.push((selected.worktree_id, entry.path.clone(), PathBuf::from(filename)));
             } else if entry.is_dir() {
-                // Directory: collect all files recursively, preserving relative paths
+                let mut dir_bytes = 0u64;
                 let dir_name = entry
                     .path
                     .file_name()
                     .map(str::to_string)
                     .unwrap_or_default();
                 let base_path = entry.path.clone();
-
-                // Use traverse_from_path to iterate all entries under this directory
                 let mut traversal = worktree.traverse_from_path(true, true, true, &entry.path);
                 while let Some(child_entry) = traversal.entry() {
-                    // Stop when we're no longer under the directory
                     if !child_entry.path.starts_with(&base_path) {
                         break;
                     }
-
                     if child_entry.is_file() {
-                        // Calculate relative path from the directory root
+                        dir_bytes = dir_bytes.saturating_add(child_entry.size);
                         let relative_path = child_entry
                             .path
                             .strip_prefix(&base_path)
@@ -4014,7 +4199,7 @@ impl ProjectPanel {
                                         .unwrap_or_default(),
                                 )
                             });
-                        files_to_download.push((
+                        rpc_files.push((
                             selected.worktree_id,
                             child_entry.path.clone(),
                             relative_path,
@@ -4022,110 +4207,735 @@ impl ProjectPanel {
                     }
                     traversal.advance();
                 }
+                total_bytes = total_bytes.saturating_add(dir_bytes);
+                metas.push(TransferItemMeta {
+                    is_dir: true,
+                    size_bytes: dir_bytes,
+                });
             }
         }
 
-        if files_to_download.is_empty() {
+        if metas.is_empty() {
             return;
         }
+        if entries.len() > 1 {
+            display_label = format!("{} items", entries.len());
+        }
 
-        let total_files = files_to_download.len();
         let workspace = self.workspace.clone();
-
-        let destination_dir = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(localization::localized_str!("Download").into()),
-        });
-
         let fs = self.fs.clone();
         let notification_id =
-            workspace::notifications::NotificationId::Named("download-progress".into());
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = destination_dir.await {
-                if let Some(dest_dir) = paths.pop() {
-                    // Show initial toast
-                    workspace
+            workspace::notifications::NotificationId::Named("remote-transfer-progress".into());
+        let cancel_handle = TransferCancelHandle::new();
+
+        let use_fast_rpc =
+            should_use_fast_channel(&metas, threshold_bytes) || ssh_transport.is_none();
+
+        if !use_fast_rpc && let Some((ssh_options, ssh_dest)) = ssh_transport {
+            let (progress_tx, mut progress_rx) =
+                futures::channel::mpsc::unbounded::<project::remote_transfer::TransferProgress>();
+            let cancel_for_toast = cancel_handle.clone();
+            let label_for_progress = display_label.clone();
+
+            workspace
+                .update(cx, |workspace, cx| {
+                    let msg = format_downloading_message(&label_for_progress, "0%");
+                    workspace.show_toast(
+                        workspace::Toast::new(notification_id.clone(), msg).on_click(
+                            localization::localized_str!("Cancel"),
+                            move |_, _| cancel_for_toast.cancel(),
+                        ),
+                        cx,
+                    );
+                })
+                .ok();
+
+            let ws_progress = workspace.clone();
+            let notif_progress = notification_id.clone();
+            let cancel_progress = cancel_handle.clone();
+            let label_progress = display_label.clone();
+            cx.spawn_in(window, async move |_, cx| {
+                while let Some(progress) = progress_rx.next().await {
+                    let mut detail_parts = Vec::new();
+                    if progress.total_bytes > 0 {
+                        detail_parts.push(format!(
+                            "{} / {}",
+                            format_bytes(progress.transferred_bytes),
+                            format_bytes(progress.total_bytes)
+                        ));
+                    } else {
+                        detail_parts.push(format_bytes(progress.transferred_bytes));
+                    }
+                    if let Some(pct) = progress.percentage {
+                        detail_parts.push(format!("{pct}%"));
+                    }
+                    if progress.speed_bytes_per_sec > 0.0 {
+                        detail_parts.push(format_speed(progress.speed_bytes_per_sec));
+                    }
+                    let detail = detail_parts.join(" · ");
+                    let msg = format_downloading_message(&label_progress, &detail);
+                    let cancel_btn = cancel_progress.clone();
+                    ws_progress
                         .update(cx, |workspace, cx| {
                             workspace.show_toast(
-                                workspace::Toast::new(
-                                    notification_id.clone(),
-                                    {
-        let __zed_i18n_arg_0 = format!("{}", total_files);
-        localization::format_message(
-            "Downloading 0/{} files...",
-            &[
-                ("0", __zed_i18n_arg_0)
-            ],
-        )
-    },
+                                workspace::Toast::new(notif_progress.clone(), msg).on_click(
+                                    localization::localized_str!("Cancel"),
+                                    move |_, _| cancel_btn.cancel(),
                                 ),
                                 cx,
                             );
                         })
                         .ok();
+                }
+            })
+            .detach();
 
-                    for (index, (worktree_id, entry_path, relative_path)) in
-                        files_to_download.into_iter().enumerate()
-                    {
-                        // Update progress toast
+            let reveal_target = if remote_abs_paths.len() == 1 {
+                let first_name = Path::new(&remote_abs_paths[0])
+                    .file_name()
+                    .map(|n| dest_dir.join(n))
+                    .unwrap_or_else(|| dest_dir.clone());
+                first_name
+            } else {
+                dest_dir.clone()
+            };
+
+            cx.spawn_in(window, async move |_, cx| {
+                let spec = HighSpeedTransferSpec {
+                    ssh_options,
+                    ssh_dest,
+                    total_bytes,
+                };
+                let dest_for_bg = dest_dir.clone();
+                let cancel_bg = cancel_handle.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        download_via_high_speed_channel(
+                            &spec,
+                            &remote_abs_paths,
+                            &dest_for_bg,
+                            &cancel_bg,
+                            &progress_tx,
+                        )
+                    })
+                    .await;
+
+                match result {
+                    Ok(_) => {
+                        if let Some(local_path) = open_local_path {
+                            cx.update(|_, cx| {
+                                cx.open_with_system(&local_path);
+                            })
+                            .ok();
+                        }
+                        let count = rpc_files.len().max(1);
+                        let done_msg = {
+                            let __zed_i18n_arg_0 = format!("{}", count);
+                            localization::format_message(
+                                "Downloaded {} files",
+                                &[("0", __zed_i18n_arg_0)],
+                            )
+                        };
                         workspace
                             .update(cx, |workspace, cx| {
                                 workspace.show_toast(
-                                    workspace::Toast::new(
-                                        notification_id.clone(),
-                                        {
-        let __zed_i18n_arg_0 = format!("{}", index + 1);
-        let __zed_i18n_arg_1 = format!("{}", total_files);
-        localization::format_message(
-            "Downloading {}/{} files...",
-            &[
-                ("0", __zed_i18n_arg_0),
-                ("1", __zed_i18n_arg_1)
-            ],
-        )
-    },
-                                    ),
+                                    workspace::Toast::new(notification_id, done_msg)
+                                        .on_click(
+                                            localization::localized_str!("Reveal in Finder"),
+                                            move |_, cx| {
+                                                cx.reveal_path(&reveal_target);
+                                            },
+                                        )
+                                        .autohide(),
                                     cx,
                                 );
                             })
                             .ok();
-
-                        let destination_path = dest_dir.join(&relative_path);
-
-                        // Create parent directories if needed
-                        if let Some(parent) = destination_path.parent() {
-                            fs.create_dir(parent).await.log_err();
-                        }
-
-                        let download_task = this.update(cx, |this, cx| {
-                            let project = this.project.clone();
-                            project.update(cx, |project, cx| {
-                                project.download_file(worktree_id, entry_path, destination_path, cx)
-                            })
-                        });
-                        if let Ok(task) = download_task {
-                            task.await.log_err();
-                        }
                     }
+                    Err(err) => {
+                        let msg = if cancel_handle.is_cancelled() {
+                            localization::localized_str!("Transfer Cancelled").to_string()
+                        } else {
+                            format!("Download failed: {err}")
+                        };
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.show_toast(
+                                    workspace::Toast::new(notification_id, msg).autohide(),
+                                    cx,
+                                );
+                            })
+                            .ok();
+                    }
+                }
+            })
+            .detach();
+            return;
+        }
 
-                    // Show completion toast
+        // Fast RPC path for small single files (or non-SSH remote)
+        let total_files = rpc_files.len();
+        if total_files == 0 {
+            return;
+        }
+        let first_reveal = rpc_files
+            .first()
+            .map(|(_, _, rel)| dest_dir.join(rel))
+            .unwrap_or_else(|| dest_dir.clone());
+
+        cx.spawn_in(window, async move |this, cx| {
+            let cancel_btn = cancel_handle.clone();
+            workspace
+                .update(cx, |workspace, cx| {
+                    let __zed_i18n_arg_0 = format!("{}", total_files);
+                    let msg = localization::format_message(
+                        "Downloading 0/{} files...",
+                        &[("0", __zed_i18n_arg_0)],
+                    );
+                    workspace.show_toast(
+                        workspace::Toast::new(notification_id.clone(), msg).on_click(
+                            localization::localized_str!("Cancel"),
+                            move |_, _| cancel_btn.cancel(),
+                        ),
+                        cx,
+                    );
+                })
+                .ok();
+
+            for (index, (worktree_id, entry_path, relative_path)) in
+                rpc_files.into_iter().enumerate()
+            {
+                if cancel_handle.is_cancelled() {
                     workspace
                         .update(cx, |workspace, cx| {
                             workspace.show_toast(
                                 workspace::Toast::new(
                                     notification_id.clone(),
-                                    {
-        let __zed_i18n_arg_0 = format!("{}", total_files);
-        localization::format_message(
-            "Downloaded {} files",
-            &[
-                ("0", __zed_i18n_arg_0)
-            ],
-        )
-    },
+                                    localization::localized_str!("Transfer Cancelled"),
+                                )
+                                .autohide(),
+                                cx,
+                            );
+                        })
+                        .ok();
+                    return;
+                }
+
+                let cancel_btn = cancel_handle.clone();
+                workspace
+                    .update(cx, |workspace, cx| {
+                        let __zed_i18n_arg_0 = format!("{}", index + 1);
+                        let __zed_i18n_arg_1 = format!("{}", total_files);
+                        let msg = localization::format_message(
+                            "Downloading {}/{} files...",
+                            &[("0", __zed_i18n_arg_0), ("1", __zed_i18n_arg_1)],
+                        );
+                        workspace.show_toast(
+                            workspace::Toast::new(notification_id.clone(), msg).on_click(
+                                localization::localized_str!("Cancel"),
+                                move |_, _| cancel_btn.cancel(),
+                            ),
+                            cx,
+                        );
+                    })
+                    .ok();
+
+                let destination_path = dest_dir.join(&relative_path);
+                if let Some(parent) = destination_path.parent() {
+                    fs.create_dir(parent).await.log_err();
+                }
+
+                let download_task = this.update(cx, |this, cx| {
+                    let project = this.project.clone();
+                    project.update(cx, |project, cx| {
+                        project.download_file(worktree_id, entry_path, destination_path, cx)
+                    })
+                });
+                if let Ok(task) = download_task {
+                    task.await.log_err();
+                }
+            }
+
+            if let Some(local_path) = open_local_path {
+                cx.update(|_, cx| {
+                    cx.open_with_system(&local_path);
+                })
+                .ok();
+            }
+
+            let done_msg = {
+                let __zed_i18n_arg_0 = format!("{}", total_files);
+                localization::format_message("Downloaded {} files", &[("0", __zed_i18n_arg_0)])
+            };
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.show_toast(
+                        workspace::Toast::new(notification_id, done_msg)
+                            .on_click(
+                                localization::localized_str!("Reveal in Finder"),
+                                move |_, cx| {
+                                    cx.reveal_path(&first_reveal);
+                                },
+                            )
+                            .autohide(),
+                        cx,
+                    );
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    fn upload_files_to_remote(
+        &mut self,
+        _: &UploadFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_and_upload_to_remote(true, false, window, cx);
+    }
+
+    fn upload_folder_to_remote(
+        &mut self,
+        _: &UploadFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_and_upload_to_remote(false, true, window, cx);
+    }
+
+    fn prompt_and_upload_to_remote(
+        &mut self,
+        files: bool,
+        directories: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((worktree, target_directory)) = self.selected_remote_target_dir(cx) else {
+            return;
+        };
+        let prompt_task = cx.prompt_for_paths(PathPromptOptions {
+            files,
+            directories,
+            multiple: files,
+            prompt: Some(
+                if directories {
+                    localization::localized_str!("Upload Folder...")
+                } else {
+                    localization::localized_str!("Upload Files...")
+                }
+                .into(),
+            ),
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = prompt_task.await
+                && !paths.is_empty()
+            {
+                this.update_in(cx, |this, window, cx| {
+                    this.upload_external_paths_to_remote(
+                        paths,
+                        worktree,
+                        target_directory,
+                        false,
+                        window,
+                        cx,
+                    );
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn selected_remote_target_dir(&self, cx: &App) -> Option<(Entity<Worktree>, Arc<RelPath>)> {
+        let selected = self.effective_entries().into_iter().next()?;
+        let project = self.project.read(cx);
+        let worktree = project.worktree_for_id(selected.worktree_id, cx)?;
+        if !worktree.read(cx).is_remote() {
+            return None;
+        }
+        let entry = worktree.read(cx).entry_for_id(selected.entry_id)?;
+        let target_dir = if entry.is_dir() {
+            entry.path.clone()
+        } else {
+            entry.path.parent()?.into()
+        };
+        Some((worktree, target_dir))
+    }
+
+    fn upload_external_paths_to_remote(
+        &mut self,
+        local_paths: Vec<PathBuf>,
+        worktree: Entity<Worktree>,
+        target_directory: Arc<RelPath>,
+        open_file_after_drop: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use futures::StreamExt as _;
+        use project::remote_transfer::{
+            HighSpeedTransferSpec, TransferCancelHandle, TransferItemMeta, format_bytes,
+            format_speed, should_use_fast_channel, threshold_bytes_from_mb,
+            upload_via_high_speed_channel,
+        };
+
+        if local_paths.is_empty() {
+            return;
+        }
+
+        let workspace = self.workspace.clone();
+        let project = self.project.clone();
+        let threshold_bytes =
+            threshold_bytes_from_mb(RemoteTransferSettings::get_global(cx).fast_threshold_mb);
+        let ssh_transport = project
+            .read(cx)
+            .remote_client()
+            .and_then(|rc| rc.read(cx).ssh_transport_args());
+
+        cx.spawn_in(window, async move |this, cx| {
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum ConflictChoice {
+                Replace,
+                Skip,
+                KeepBoth,
+            }
+
+            let mut resolved_uploads: Vec<(PathBuf, String, Option<ProjectEntryId>)> = Vec::new();
+            let mut apply_all_choice: Option<ConflictChoice> = None;
+
+            let total_conflicts = worktree.read_with(cx, |wt, _| {
+                local_paths
+                    .iter()
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .and_then(|n| RelPath::from_unix_str(n).ok())
+                            .is_some_and(|rel| {
+                                wt.entry_for_path(&target_directory.join(&rel)).is_some()
+                            })
+                    })
+                    .count()
+            });
+
+            for local_path in local_paths {
+                let Some(orig_name) = local_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let Ok(rel_name) = RelPath::from_unix_str(&orig_name) else {
+                    continue;
+                };
+
+                let existing_entry_id = worktree.read_with(cx, |wt, _| {
+                    wt.entry_for_path(&target_directory.join(&rel_name))
+                        .map(|e| e.id)
+                });
+
+                if let Some(existing_id) = existing_entry_id {
+                    let choice = if let Some(all_choice) = apply_all_choice {
+                        all_choice
+                    } else {
+                        let prompt_message = {
+                            let __zed_i18n_arg_0 = format!("{}", MarkdownInlineCode(&orig_name));
+                            localization::format_message(
+                                "A file or folder with name {} already exists in the destination folder. Do you want to replace it?",
+                                &[("0", __zed_i18n_arg_0)],
+                            )
+                        };
+
+                        let answer = if total_conflicts > 1 {
+                            cx.update(|window, cx| {
+                                window.prompt(
+                                    PromptLevel::Info,
+                                    &prompt_message,
+                                    None,
+                                    &[
+                                        localization::localized_str!("Replace"),
+                                        localization::localized_str!("Skip"),
+                                        localization::localized_str!("Keep Both"),
+                                        localization::localized_str!("Apply to All"),
+                                    ],
+                                    cx,
+                                )
+                            })
+                        } else {
+                            cx.update(|window, cx| {
+                                window.prompt(
+                                    PromptLevel::Info,
+                                    &prompt_message,
+                                    None,
+                                    &[
+                                        localization::localized_str!("Replace"),
+                                        localization::localized_str!("Skip"),
+                                        localization::localized_str!("Keep Both"),
+                                    ],
+                                    cx,
+                                )
+                            })
+                        };
+
+                        let Ok(answer_fut) = answer else { return };
+                        let Ok(btn) = answer_fut.await else { return };
+                        match btn {
+                            0 => ConflictChoice::Replace,
+                            1 => ConflictChoice::Skip,
+                            2 => ConflictChoice::KeepBoth,
+                            3 => {
+                                apply_all_choice = Some(ConflictChoice::Replace);
+                                ConflictChoice::Replace
+                            }
+                            _ => ConflictChoice::Skip,
+                        }
+                    };
+
+                    match choice {
+                        ConflictChoice::Skip => continue,
+                        ConflictChoice::Replace => {
+                            resolved_uploads.push((local_path, orig_name, Some(existing_id)));
+                        }
+                        ConflictChoice::KeepBoth => {
+                            let unique_name = worktree.read_with(cx, |wt, _| {
+                                find_unique_remote_name(wt, &target_directory, &orig_name)
+                            });
+                            resolved_uploads.push((local_path, unique_name, None));
+                        }
+                    }
+                } else {
+                    resolved_uploads.push((local_path, orig_name, None));
+                }
+            }
+
+            if resolved_uploads.is_empty() {
+                return;
+            }
+
+            let mut metas = Vec::new();
+            let mut total_bytes = 0u64;
+            for (path, _, _) in &resolved_uploads {
+                let (is_dir, size_bytes) = compute_local_path_size(path);
+                total_bytes = total_bytes.saturating_add(size_bytes);
+                metas.push(TransferItemMeta { is_dir, size_bytes });
+            }
+
+            let use_fast_rpc =
+                should_use_fast_channel(&metas, threshold_bytes) || ssh_transport.is_none();
+            let item_count = resolved_uploads.len();
+            let display_label = if item_count == 1 {
+                resolved_uploads[0].1.clone()
+            } else {
+                format!("{item_count} items")
+            };
+
+            let notification_id =
+                workspace::notifications::NotificationId::Named("remote-transfer-progress".into());
+            let cancel_handle = TransferCancelHandle::new();
+
+            if use_fast_rpc {
+                let mut created_entries = Vec::new();
+                for (local_path, target_name, replace_id) in resolved_uploads {
+                    if local_path.is_dir() {
+                        continue;
+                    }
+                    let Ok(bytes) = std::fs::read(&local_path) else {
+                        continue;
+                    };
+                    if let Some(existing_id) = replace_id {
+                        let del_task = worktree.update(cx, |wt, cx| {
+                            wt.delete_entry(existing_id, cx)
+                        });
+                        if let Some(task) = del_task {
+                            let _ = task.await;
+                        }
+                    }
+                    let Ok(rel_name) = RelPath::from_unix_str(&target_name) else {
+                        continue;
+                    };
+                    let dest_rel: Arc<RelPath> = target_directory.join(&rel_name).into();
+                    let create_task = worktree.update(cx, |wt, cx| {
+                        wt.create_entry(dest_rel.clone(), false, Some(bytes), cx)
+                    });
+                    if create_task.await.is_ok()
+                        && let Some(entry_id) = worktree
+                            .read_with(cx, |wt, _| wt.entry_for_path(&dest_rel).map(|e| e.id))
+                    {
+                        created_entries.push(entry_id);
+                    }
+                }
+
+                let worktree_id = worktree.read_with(cx, |wt, _| wt.id());
+                this.update_in(cx, |this, window, cx| {
+                    if open_file_after_drop && created_entries.len() == 1 {
+                        let settings = ProjectPanelSettings::get_global(cx);
+                        if settings.auto_open.should_open_on_drop() {
+                            this.open_entry(created_entries[0], true, false, cx);
+                        }
+                    }
+                    if let Some(&last_id) = created_entries.last() {
+                        this.expand_entry(worktree_id, last_id, cx);
+                        this.update_visible_entries(
+                            Some((worktree_id, last_id)),
+                            false,
+                            false,
+                            window,
+                            cx,
+                        );
+                    }
+                })
+                .ok();
+
+                let done_msg = {
+                    let __zed_i18n_arg_0 = format!("{}", item_count);
+                    localization::format_message("Uploaded {} items", &[("0", __zed_i18n_arg_0)])
+                };
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.show_toast(
+                            workspace::Toast::new(notification_id, done_msg).autohide(),
+                            cx,
+                        );
+                    })
+                    .ok();
+                return;
+            }
+
+            let Some((ssh_options, ssh_dest)) = ssh_transport else {
+                return;
+            };
+
+            let remote_target_dir = worktree.read_with(cx, |wt, _| {
+                let root = wt.abs_path().to_string_lossy().into_owned();
+                if target_directory.is_empty() {
+                    root
+                } else {
+                    format!(
+                        "{}/{}",
+                        root.trim_end_matches('/'),
+                        target_directory.as_unix_str()
+                    )
+                }
+            });
+
+            let (progress_tx, mut progress_rx) =
+                futures::channel::mpsc::unbounded::<project::remote_transfer::TransferProgress>();
+            let cancel_for_toast = cancel_handle.clone();
+            let label_for_progress = display_label.clone();
+
+            workspace
+                .update(cx, |workspace, cx| {
+                    let msg = format_uploading_message(&label_for_progress, "0%");
+                    workspace.show_toast(
+                        workspace::Toast::new(notification_id.clone(), msg).on_click(
+                            localization::localized_str!("Cancel"),
+                            move |_, _| cancel_for_toast.cancel(),
+                        ),
+                        cx,
+                    );
+                })
+                .ok();
+
+            let ws_progress = workspace.clone();
+            let notif_progress = notification_id.clone();
+            let cancel_progress = cancel_handle.clone();
+            let label_progress = display_label.clone();
+            cx.spawn(async move |cx| {
+                while let Some(progress) = progress_rx.next().await {
+                    let mut detail_parts = Vec::new();
+                    if progress.total_bytes > 0 {
+                        detail_parts.push(format!(
+                            "{} / {}",
+                            format_bytes(progress.transferred_bytes),
+                            format_bytes(progress.total_bytes)
+                        ));
+                    } else {
+                        detail_parts.push(format_bytes(progress.transferred_bytes));
+                    }
+                    if let Some(pct) = progress.percentage {
+                        detail_parts.push(format!("{pct}%"));
+                    }
+                    if progress.speed_bytes_per_sec > 0.0 {
+                        detail_parts.push(format_speed(progress.speed_bytes_per_sec));
+                    }
+                    let detail = detail_parts.join(" · ");
+                    let msg = format_uploading_message(&label_progress, &detail);
+                    let cancel_btn = cancel_progress.clone();
+                    ws_progress
+                        .update(cx, |workspace, cx| {
+                            workspace.show_toast(
+                                workspace::Toast::new(notif_progress.clone(), msg).on_click(
+                                    localization::localized_str!("Cancel"),
+                                    move |_, _| cancel_btn.cancel(),
                                 ),
+                                cx,
+                            );
+                        })
+                        .ok();
+                }
+            })
+            .detach();
+
+            let local_paths_for_upload: Vec<PathBuf> =
+                resolved_uploads.into_iter().map(|(p, _, _)| p).collect();
+            let spec = HighSpeedTransferSpec {
+                ssh_options,
+                ssh_dest,
+                total_bytes,
+            };
+            let cancel_bg = cancel_handle.clone();
+            let target_dir_bg = remote_target_dir.clone();
+
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    upload_via_high_speed_channel(
+                        &spec,
+                        &local_paths_for_upload,
+                        &target_dir_bg,
+                        &cancel_bg,
+                        &progress_tx,
+                    )
+                })
+                .await;
+
+            match result {
+                Ok(_) => {
+                    let refresh_rx = worktree.read_with(cx, |wt, _| {
+                        wt.as_local()
+                            .map(|local| local.refresh_entries_for_paths(vec![target_directory.clone()]))
+                    });
+                    if let Some(mut rx) = refresh_rx {
+                        let _ = rx.next().await;
+                    }
+                    let done_msg = {
+                        let __zed_i18n_arg_0 = format!("{}", item_count);
+                        localization::format_message(
+                            "Uploaded {} items",
+                            &[("0", __zed_i18n_arg_0)],
+                        )
+                    };
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.show_toast(
+                                workspace::Toast::new(notification_id, done_msg).autohide(),
+                                cx,
+                            );
+                        })
+                        .ok();
+                }
+                Err(err) => {
+                    let msg = if cancel_handle.is_cancelled() {
+                        localization::localized_str!("Transfer Cancelled").to_string()
+                    } else {
+                        format!("Upload failed: {err}")
+                    };
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.show_toast(
+                                workspace::Toast::new(notification_id, msg).autohide(),
                                 cx,
                             );
                         })
@@ -4320,6 +5130,54 @@ impl ProjectPanel {
                 })
                 .ok();
         }
+    }
+
+    fn select_for_compare(
+        &mut self,
+        _: &SelectForCompare,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((worktree, entry)) = self.selected_entry(cx) {
+            if entry.is_file() {
+                self.selected_compare_path = Some(worktree.absolutize(&entry.path));
+                cx.notify();
+            }
+        }
+    }
+
+    fn compare_with_selected(
+        &mut self,
+        _: &CompareWithSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(base_path) = self.selected_compare_path.clone() else {
+            return;
+        };
+        let Some((worktree, entry)) = self.selected_entry(cx) else {
+            return;
+        };
+        if !entry.is_file() {
+            return;
+        }
+        let target_path = worktree.absolutize(&entry.path);
+        if base_path == target_path {
+            return;
+        }
+        self.workspace
+            .update(cx, |workspace, cx| {
+                FileDiffView::open(
+                    base_path,
+                    target_path,
+                    None,
+                    workspace.weak_handle(),
+                    window,
+                    cx,
+                )
+                .detach_and_log_err(cx);
+            })
+            .ok();
     }
 
     fn open_system(&mut self, _: &OpenWithSystem, _: &mut Window, cx: &mut Context<Self>) {
@@ -5199,6 +6057,19 @@ impl ProjectPanel {
         }) else {
             return;
         };
+
+        if worktree.read(cx).is_remote() {
+            let local_paths: Vec<PathBuf> = paths.iter().map(|p| p.to_path_buf()).collect();
+            self.upload_external_paths_to_remote(
+                local_paths,
+                worktree,
+                target_directory,
+                open_file_after_drop,
+                window,
+                cx,
+            );
+            return;
+        }
 
         let mut paths_to_replace = Vec::new();
         for path in &paths {
@@ -6922,10 +7793,13 @@ impl ProjectPanel {
                         }
                     })
                     .child(if show_editor {
-                        h_flex().h_6().w_full().child(self.filename_editor.clone())
+                        h_flex()
+                            .h(rems_from_px(22.))
+                            .w_full()
+                            .child(self.filename_editor.clone())
                     } else {
                         h_flex()
-                            .h_6()
+                            .h(rems_from_px(22.))
                             .map(|this| match self.state.ancestors.get(&entry_id) {
                                 Some(folded_ancestors) => {
                                     this.children(self.render_folder_elements(
@@ -7714,13 +8588,12 @@ impl ProjectPanel {
         let focus_handle = self.focus_handle.clone();
         h_flex()
             .id("project-panel-header")
-            .h(px(28.))
+            .h(px(32.))
             .w_full()
-            .px_2()
+            .px_3()
             .flex_none()
             .justify_between()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
+            .items_center()
             .bg(cx.theme().colors().panel_background)
             .child(
                 Label::new(localization::localized_str!("Explorer"))
@@ -7785,10 +8658,20 @@ impl ProjectPanel {
     }
 }
 
+#[derive(Clone)]
+struct DraggedTimelineSplitter;
+
+impl Render for DraggedTimelineSplitter {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
 impl Render for ProjectPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.clear_drag_state(cx);
+            self.timeline_dragging = false;
         }
         self.sync_timeline_to_selection(cx);
 
@@ -7959,6 +8842,8 @@ impl Render for ProjectPanel {
                 .on_action(cx.listener(Self::fold_directory))
                 .on_action(cx.listener(Self::remove_from_project))
                 .on_action(cx.listener(Self::compare_marked_files))
+                .on_action(cx.listener(Self::select_for_compare))
+                .on_action(cx.listener(Self::compare_with_selected))
                 .on_action(cx.listener(Self::open_context_menu))
                 .when(!project.is_read_only(cx), |el| {
                     el.on_action(cx.listener(Self::new_file))
@@ -7989,6 +8874,10 @@ impl Render for ProjectPanel {
                 .when(project.is_via_remote_server(), |el| {
                     el.on_action(cx.listener(Self::open_in_terminal))
                         .on_action(cx.listener(Self::download_from_remote))
+                        .on_action(cx.listener(Self::download_to_downloads))
+                        .on_action(cx.listener(Self::download_and_open_local))
+                        .on_action(cx.listener(Self::upload_files_to_remote))
+                        .on_action(cx.listener(Self::upload_folder_to_remote))
                 })
                 .track_focus(&self.focus_handle(cx))
                 .child(
@@ -8416,29 +9305,21 @@ impl Render for ProjectPanel {
                 .group("project-panel")
                 .size_full()
                 .bg(cx.theme().colors().panel_background)
-                .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    if this.timeline_dragging {
-                        let delta_y = this.timeline_drag_start_y - event.position.y;
-                        let new_height = (this.timeline_drag_start_height + delta_y)
-                            .clamp(px(120.), max_timeline_height);
+                .on_drag_move::<DraggedTimelineSplitter>(cx.listener(
+                    move |this, e: &gpui::DragMoveEvent<DraggedTimelineSplitter>, _, cx| {
+                        this.timeline_dragging = true;
+                        let new_height = (e.bounds.bottom() - e.event.position.y)
+                            .clamp(px(100.), max_timeline_height);
                         if new_height != this.timeline_height {
                             this.timeline_height = new_height;
                             cx.notify();
                         }
-                    }
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        if this.timeline_dragging {
-                            this.timeline_dragging = false;
-                            cx.notify();
-                        }
-                    }),
-                )
+                    },
+                ))
                 .child(self.render_panel_header(is_read_only, cx))
                 .child(div().flex_1().min_h_0().relative().child(file_tree))
                 .when(timeline_expanded, |this| {
+                    let is_dragging = self.timeline_dragging;
                     this.child(
                         div()
                             .id("timeline-splitter")
@@ -8446,25 +9327,17 @@ impl Render for ProjectPanel {
                             .w_full()
                             .flex_none()
                             .cursor_ns_resize()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                                    this.timeline_dragging = true;
-                                    this.timeline_drag_start_y = event.position.y;
-                                    this.timeline_drag_start_height = this.timeline_height;
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(28.))
-                                    .h(px(2.))
-                                    .rounded_full()
-                                    .bg(cx.theme().colors().border_variant),
-                            ),
+                            .when(is_dragging, |el| {
+                                el.bg(cx.theme().colors().border_focused)
+                            })
+                            .hover(|s| s.bg(cx.theme().colors().border_focused))
+                            .on_drag(DraggedTimelineSplitter, |dragged, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.new(|_| dragged.clone())
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            }),
                     )
                 })
                 .child(
@@ -8779,6 +9652,81 @@ fn explain_move_error(err: anyhow::Error, names: Option<&(String, String)>) -> a
         )
     }),
         _ => err,
+    }
+}
+
+fn default_downloads_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads"))
+}
+
+fn remote_open_cache_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join("Library/Caches/Zed/remote_open");
+    }
+    std::env::temp_dir().join("zed_remote_open")
+}
+
+fn sanitize_path_component(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect()
+}
+
+fn format_uploading_message(name: &str, detail: &str) -> String {
+    localization::format_message(
+        "Uploading {} ({})...",
+        &[("0", name.to_string()), ("1", detail.to_string())],
+    )
+}
+
+fn format_downloading_message(name: &str, detail: &str) -> String {
+    localization::format_message(
+        "Downloading {} ({})...",
+        &[("0", name.to_string()), ("1", detail.to_string())],
+    )
+}
+
+fn find_unique_remote_name(worktree: &Worktree, target_dir: &RelPath, orig_name: &str) -> String {
+    let (stem, ext) = match orig_name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, Some(e)),
+        _ => (orig_name, None),
+    };
+    for i in 1..=999 {
+        let candidate = match ext {
+            Some(e) => format!("{stem} ({i}).{e}"),
+            None => format!("{stem} ({i})"),
+        };
+        if let Ok(rel) = RelPath::from_unix_str(&candidate)
+            && worktree.entry_for_path(&target_dir.join(&rel)).is_none()
+        {
+            return candidate;
+        }
+    }
+    format!("{orig_name} (copy)")
+}
+
+fn compute_local_path_size(path: &Path) -> (bool, u64) {
+    if path.is_dir() {
+        let mut total = 0u64;
+        let mut stack = vec![path.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if let Ok(meta) = entry.metadata() {
+                        total = total.saturating_add(meta.len());
+                    }
+                }
+            }
+        }
+        (true, total)
+    } else {
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        (false, size)
     }
 }
 

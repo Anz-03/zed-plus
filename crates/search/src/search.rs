@@ -5,6 +5,7 @@ use editor::SearchSettings;
 use gpui::{Action, App, ClickEvent, Entity, FocusHandle, IntoElement, actions};
 use project::search::SearchQuery;
 pub use project_search::ProjectSearchView;
+pub use search_panel::SearchPanel;
 use ui::{IconButtonShape, Tooltip, prelude::*};
 use util::paths::PathMatcher;
 use workspace::notifications::NotificationId;
@@ -20,6 +21,7 @@ use crate::project_search::ProjectSearchBar;
 pub mod buffer_search;
 pub mod filter_lines;
 pub mod project_search;
+pub mod search_panel;
 pub(crate) mod search_bar;
 pub mod search_status_button;
 pub mod text_finder;
@@ -55,6 +57,8 @@ actions!(
         ReplaceNext,
         /// Filters lines in the active file by keyword.
         FilterLinesByKeyword,
+        /// Toggles focus on the sidebar search panel.
+        ToggleSearchPanel,
     ]
 );
 

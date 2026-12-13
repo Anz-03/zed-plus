@@ -5,6 +5,9 @@ use editor::{Editor, actions::DiffClipboardWithSelectionData};
 use workspace::{Toast, notifications::NotificationId};
 
 mod blame_ui;
+pub mod merge_editor;
+pub mod merge_parser;
+pub mod multi_repo_manager;
 pub mod clone;
 
 use git::{
@@ -31,8 +34,11 @@ use workspace::{
     notifications::{DetachAndPromptErr, NotifyTaskExt},
 };
 
+gpui::actions!(git, [OpenMergeEditor]);
+
 use crate::{
     commit_view::CommitView,
+    merge_editor::MergeEditorView,
     git_panel::{GitPanel, GitStatusEntry, RemoteOperationKind},
     solo_diff_view::SoloDiffView,
     text_diff_view::TextDiffView,
@@ -52,6 +58,7 @@ mod git_panel_settings;
 pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
+pub mod git_status_bar;
 pub(crate) mod graph_layout;
 pub mod multi_diff_view;
 pub mod picker_prompt;
@@ -66,6 +73,7 @@ pub mod unstaged_diff;
 
 pub use blame_ui::GitBlameStatus;
 pub use conflict_view::MergeConflictIndicator;
+pub use git_status_bar::GitRemoteStatusBarItem;
 
 pub fn init(cx: &mut App) {
     editor::set_blame_renderer(blame_ui::GitBlameRenderer, cx);
@@ -345,6 +353,16 @@ pub fn init(cx: &mut App) {
             copy_branch_name(workspace, cx);
         });
         workspace.register_action(show_ref_picker);
+        workspace.register_action(|workspace: &mut Workspace, _: &OpenMergeEditor, window, cx| {
+            let Some(buffer) = workspace
+                .active_item(cx)
+                .and_then(|item| item.act_as::<Editor>(cx))
+                .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+            else {
+                return;
+            };
+            MergeEditorView::open_for_buffer(buffer, workspace, window, cx);
+        });
         workspace.register_action(
             |workspace, action: &DiffClipboardWithSelectionData, window, cx| {
                 if let Some(task) = TextDiffView::open(action, workspace, window, cx) {

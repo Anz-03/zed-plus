@@ -48,8 +48,7 @@ use theme::{GlobalTheme, SyntaxTheme};
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, FluentBuilder, HighlightedLabel, IconButton, IconButtonShape, IndentGuideColors,
-    IndentGuideLayout, KeyBinding, ListItem, ScrollAxes, Scrollbars, Tab, Tooltip, WithScrollbar,
-    prelude::*,
+    IndentGuideLayout, KeyBinding, ListItem, Scrollbars, Tab, Tooltip, WithScrollbar, prelude::*,
 };
 use util::{RangeExt, ResultExt, TryFutureExt, debug_panic, rel_path::RelPath};
 use workspace::{
@@ -142,6 +141,7 @@ pub struct OutlinePanel {
     cached_entries: Vec<CachedEntry>,
     filter_editor: Entity<Editor>,
     mode: ItemsDisplayMode,
+    #[allow(dead_code)]
     max_width_item_index: Option<usize>,
     preserve_selection_on_buffer_fold_toggles: HashSet<BufferId>,
     pending_default_expansion_depth: Option<usize>,
@@ -3070,15 +3070,23 @@ impl OutlinePanel {
                     .toggle_state(is_active)
                     .child(
                         h_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
                             .child(
                                 h_flex()
                                     .min_w(px(16.))
+                                    .flex_none()
                                     .justify_center()
                                     .child(icon_element)
                                     .debug_selector(|| "outline-panel-entry-icons".to_owned()),
                             )
                             .child(
                                 h_flex()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
                                     .h_6()
                                     .child(label_element)
                                     .ml_1()
@@ -5398,8 +5406,7 @@ impl OutlinePanel {
                     }),
                 )
                 .with_sizing_behavior(ListSizingBehavior::Infer)
-                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .with_width_from_item(self.max_width_item_index)
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
                 .track_scroll(&self.scroll_handle)
                 .when(show_indent_guides, |list| {
                     list.with_decoration(
@@ -5454,10 +5461,6 @@ impl OutlinePanel {
                 .custom_scrollbars(
                     Scrollbars::for_settings::<OutlinePanelSettingsScrollbarProxy>()
                         .tracked_scroll_handle(&self.scroll_handle)
-                        .with_track_along(
-                            ScrollAxes::Horizontal,
-                            cx.theme().colors().panel_background,
-                        )
                         .tracked_entity(cx.entity_id()),
                     window,
                     cx,
@@ -5493,11 +5496,10 @@ impl OutlinePanel {
         };
 
         h_flex()
-            .p_2()
-            .h(Tab::container_height(cx))
+            .px_3()
+            .h(px(32.))
             .justify_between()
-            .border_b_1()
-            .border_color(cx.theme().colors().border)
+            .items_center()
             .child(
                 h_flex()
                     .w_full()
@@ -5793,11 +5795,9 @@ impl Render for OutlinePanel {
                 outline_panel.child(
                     h_flex()
                         .py_1p5()
-                        .px_2()
-                        .h(Tab::container_height(cx))
+                        .px_3()
+                        .h(px(28.))
                         .gap_0p5()
-                        .border_b_1()
-                        .border_color(cx.theme().colors().border_variant)
                         .child(Label::new(localization::localized_str!("Searching:")).color(Color::Muted))
                         .child(Label::new(query_text)),
                 )

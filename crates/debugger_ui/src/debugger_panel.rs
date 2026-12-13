@@ -57,6 +57,14 @@ impl FeatureFlag for DebuggerHistoryFeatureFlag {
 register_feature_flag!(DebuggerHistoryFeatureFlag);
 
 const DEBUG_PANEL_KEY: &str = "DebugPanel";
+const SELECTED_LAUNCH_CONFIG_PREFIX: &str = "debug_panel_selected_launch_config:";
+const ATTACH_SENTINEL_KEY: &str = "__attach_to_process__";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SelectedLaunchConfig {
+    Scenario(SharedString),
+    AttachToProcess,
+}
 
 pub struct DebugPanel {
     active_session: Option<Entity<DebugSession>>,
@@ -71,8 +79,16 @@ pub struct DebugPanel {
     pub(crate) session_picker_menu_handle: PopoverMenuHandle<ContextMenu>,
     fs: Arc<dyn Fs>,
     is_zoomed: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: Vec<Subscription>,
     breakpoint_list: Entity<BreakpointList>,
+    launch_configs: Vec<(TaskSourceKind, DebugScenario)>,
+    breakpoints_height: Pixels,
+    breakpoints_dragging: bool,
+    breakpoints_drag_start_y: Pixels,
+    breakpoints_drag_start_height: Pixels,
+    selected_launch_config: Option<SelectedLaunchConfig>,
+    launch_config_menu_handle: PopoverMenuHandle<ContextMenu>,
+    _refresh_launch_configs_task: Option<Task<()>>,
 }
 
 impl DebugPanel {
@@ -100,7 +116,18 @@ impl DebugPanel {
                     cx.notify();
                 });
 
-            Self {
+            let mut subscriptions = vec![focus_subscription, breakpoint_subscription];
+            let task_store = project.read(cx).task_store().clone();
+            if let Some(inventory) = task_store.read(cx).task_inventory().cloned() {
+                subscriptions.push(cx.observe_in(&inventory, window, |this: &mut DebugPanel, _, window, cx| {
+                    this.refresh_launch_configs(window, cx);
+                }));
+            }
+            subscriptions.push(cx.observe_in(&task_store, window, |this: &mut DebugPanel, _, window, cx| {
+                this.refresh_launch_configs(window, cx);
+            }));
+
+            let mut panel = Self {
                 sessions_with_children: Default::default(),
                 active_session: None,
                 focus_handle,
@@ -118,9 +145,20 @@ impl DebugPanel {
                 thread_picker_menu_handle,
                 session_picker_menu_handle,
                 is_zoomed: false,
-                _subscriptions: [focus_subscription, breakpoint_subscription],
-                debug_scenario_scheduled_last: true,
-            }
+                _subscriptions: subscriptions,
+                debug_scenario_scheduled_last: false,
+                launch_configs: Vec::new(),
+                breakpoints_height: px(240.),
+                breakpoints_dragging: false,
+                breakpoints_drag_start_y: px(0.),
+                breakpoints_drag_start_height: px(240.),
+                selected_launch_config: None,
+                launch_config_menu_handle: PopoverMenuHandle::default(),
+                _refresh_launch_configs_task: None,
+            };
+            panel.restore_selected_launch_config(cx);
+            panel.refresh_launch_configs(window, cx);
+            panel
         })
     }
 
@@ -323,6 +361,10 @@ impl DebugPanel {
         let workspace = self.workspace.clone();
         let Some((scenario, context)) = task_inventory.read(cx).last_scheduled_scenario().cloned()
         else {
+            if self.selected_launch_config.is_some() {
+                self.start_selected_launch_config(window, cx);
+                return;
+            }
             window.defer(cx, move |window, cx| {
                 workspace
                     .update(cx, |workspace, cx| {
@@ -614,6 +656,555 @@ impl DebugPanel {
         }
     }
 
+    fn launch_config_kvp_key(&self, cx: &App) -> Option<String> {
+        self.project
+            .read(cx)
+            .visible_worktrees(cx)
+            .next()
+            .map(|wt| format!("{SELECTED_LAUNCH_CONFIG_PREFIX}{}", wt.read(cx).abs_path().display()))
+    }
+
+    fn restore_selected_launch_config(&mut self, cx: &App) {
+        if let Some(key) = self.launch_config_kvp_key(cx) {
+            if let Ok(Some(saved)) = db::kvp::KeyValueStore::global(cx).read_kvp(&key) {
+                if saved == ATTACH_SENTINEL_KEY {
+                    self.selected_launch_config = Some(SelectedLaunchConfig::AttachToProcess);
+                } else if !saved.is_empty() {
+                    self.selected_launch_config = Some(SelectedLaunchConfig::Scenario(saved.into()));
+                }
+            }
+        }
+    }
+
+    fn persist_selected_launch_config(&self, cx: &App) {
+        let Some(key) = self.launch_config_kvp_key(cx) else {
+            return;
+        };
+        let value = match &self.selected_launch_config {
+            Some(SelectedLaunchConfig::Scenario(label)) => label.to_string(),
+            Some(SelectedLaunchConfig::AttachToProcess) => ATTACH_SENTINEL_KEY.to_string(),
+            None => String::new(),
+        };
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        cx.background_spawn(async move { kvp.write_kvp(key, value).await }).detach_and_log_err(cx);
+    }
+
+    pub(crate) fn refresh_launch_configs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task_store = self.project.read(cx).task_store().clone();
+        let Some(inventory) = task_store.read(cx).task_inventory().cloned() else {
+            return;
+        };
+        let list_task = inventory.update(cx, |inventory, cx| {
+            inventory.list_debug_scenarios(
+                &project::TaskContexts::default(),
+                Vec::new(),
+                Vec::new(),
+                false,
+                cx,
+            )
+        });
+        self._refresh_launch_configs_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let (_recent, scenarios) = list_task.await;
+            this.update(cx, |this, cx| {
+                // Keep project worktree & user global configs
+                let mut filtered: Vec<(TaskSourceKind, DebugScenario)> = scenarios
+                    .into_iter()
+                    .filter(|(kind, _)| {
+                        matches!(
+                            kind,
+                            TaskSourceKind::Worktree { .. } | TaskSourceKind::UserInput
+                        )
+                    })
+                    .collect();
+                // Sort project worktree configs before global configs
+                filtered.sort_by_key(|(kind, _)| match kind {
+                    TaskSourceKind::Worktree { .. } => 0,
+                    TaskSourceKind::UserInput => 1,
+                    _ => 2,
+                });
+                this.launch_configs = filtered;
+
+                // Validate or initialize selected_launch_config
+                match &this.selected_launch_config {
+                    Some(SelectedLaunchConfig::Scenario(label)) => {
+                        if !this.launch_configs.iter().any(|(_, s)| &s.label == label) {
+                            this.selected_launch_config = this
+                                .launch_configs
+                                .first()
+                                .map(|(_, s)| SelectedLaunchConfig::Scenario(s.label.clone()));
+                        }
+                    }
+                    None => {
+                        this.selected_launch_config = this
+                            .launch_configs
+                            .first()
+                            .map(|(_, s)| SelectedLaunchConfig::Scenario(s.label.clone()));
+                    }
+                    Some(SelectedLaunchConfig::AttachToProcess) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub(crate) fn select_launch_config(
+        &mut self,
+        selection: SelectedLaunchConfig,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_launch_config = Some(selection);
+        self.persist_selected_launch_config(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_attach_modal_with_preselected_adapter(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        let project = self.project.clone();
+        let preferred_adapter = self.detect_preferred_attach_adapter(cx);
+
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    let workspace_handle = workspace.weak_handle();
+                    let definition = task::ZedDebugConfig {
+                        adapter: preferred_adapter.0,
+                        label: "Attach to Process".into(),
+                        request: dap::DebugRequest::Attach(task::AttachRequest {
+                            process_id: None,
+                        }),
+                        stop_on_entry: Some(false),
+                    };
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        crate::attach_modal::AttachModal::new(
+                            crate::attach_modal::ModalIntent::AttachToProcess(definition),
+                            workspace_handle,
+                            project.clone(),
+                            true,
+                            window,
+                            cx,
+                        )
+                    });
+                })
+                .ok();
+        });
+    }
+
+    fn detect_preferred_attach_adapter(&self, cx: &mut App) -> DebugAdapterName {
+        // Check active editor language first before borrowing DapRegistry mutably
+        let active_lang = self
+            .workspace
+            .upgrade()
+            .and_then(|ws| ws.read(cx).active_item(cx))
+            .and_then(|item| item.act_as::<Editor>(cx))
+            .and_then(|editor| {
+                editor
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+                    .and_then(|buf| buf.read(cx).language())
+                    .map(|lang| lang.name())
+            });
+        let registry = DapRegistry::global(cx);
+
+        if let Some(lang_name) = active_lang {
+            let lang_str = lang_name.as_ref();
+            if matches!(lang_str, "C" | "C++" | "Rust" | "Objective-C" | "Objective-C++") {
+                if registry.adapter("CodeLLDB").is_some() {
+                    return DebugAdapterName("CodeLLDB".into());
+                }
+            }
+            let adapters: Vec<DebugAdapterName> = registry.enumerate_adapters();
+            for adapter in adapters {
+                if registry.adapter_language(&adapter.0) == Some(lang_name.clone()) {
+                    return adapter;
+                }
+            }
+        }
+
+        if registry.adapter("CodeLLDB").is_some() {
+            return DebugAdapterName("CodeLLDB".into());
+        }
+        registry
+            .enumerate_adapters::<Vec<_>>()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| DebugAdapterName("CodeLLDB".into()))
+    }
+
+    pub(crate) fn start_selected_launch_config(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.selected_launch_config.clone() {
+            Some(SelectedLaunchConfig::AttachToProcess) => {
+                self.open_attach_modal_with_preselected_adapter(window, cx);
+            }
+            Some(SelectedLaunchConfig::Scenario(label)) => {
+                if let Some((kind, scenario)) = self
+                    .launch_configs
+                    .iter()
+                    .find(|(_, s)| s.label == label)
+                    .cloned()
+                {
+                    let worktree_id = match kind {
+                        TaskSourceKind::Worktree { id, .. } => Some(id),
+                        _ => None,
+                    };
+                    let workspace = self.workspace.clone();
+                    cx.spawn_in(window, async move |this, cx| {
+                        let task_contexts = workspace
+                            .update_in(cx, |workspace, window, cx| {
+                                tasks_ui::task_contexts(workspace, window, cx)
+                            })
+                            .ok();
+                        let active_context = if let Some(task) = task_contexts {
+                            task.await.active_context().cloned().unwrap_or_default()
+                        } else {
+                            task::TaskContext::default()
+                        };
+                        let active_buffer = workspace
+                            .update(cx, |workspace, cx| {
+                                workspace
+                                    .active_item(cx)
+                                    .and_then(|item| item.act_as::<Editor>(cx))
+                                    .and_then(|e| e.read(cx).buffer().read(cx).as_singleton())
+                            })
+                            .ok()
+                            .flatten();
+                        this.update_in(cx, |this, window, cx| {
+                            this.start_session(
+                                scenario,
+                                SharedTaskContext::from(active_context),
+                                active_buffer,
+                                worktree_id,
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                    })
+                    .detach();
+                } else {
+                    let workspace = self.workspace.clone();
+                    window.defer(cx, move |window, cx| {
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                NewProcessModal::show(
+                                    workspace,
+                                    window,
+                                    NewProcessMode::Debug,
+                                    None,
+                                    cx,
+                                );
+                            })
+                            .ok();
+                    });
+                }
+            }
+            None => {
+                let workspace = self.workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            NewProcessModal::show(
+                                workspace,
+                                window,
+                                NewProcessMode::Debug,
+                                None,
+                                cx,
+                            );
+                        })
+                        .ok();
+                });
+            }
+        }
+    }
+
+    fn render_sidebar_launch_header(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let this = cx.weak_entity();
+        let selected_label: SharedString = match &self.selected_launch_config {
+            Some(SelectedLaunchConfig::Scenario(label)) => label.clone(),
+            Some(SelectedLaunchConfig::AttachToProcess) => {
+                localization::localized_str!("Attach to Running Process...").into()
+            }
+            None => localization::localized_str!("No Configurations").into(),
+        };
+
+        let more_actions_menu = PopoverMenu::new("debug-sidebar-more-actions")
+            .trigger_with_tooltip(
+                IconButton::new("debug-more-actions-btn", IconName::Ellipsis)
+                    .icon_size(IconSize::Small),
+                Tooltip::text(localization::localized_str!("More Actions")),
+            )
+            .menu(move |window, cx| {
+                Some(ContextMenu::build(window, cx, |menu, _, _| {
+                    menu.entry(
+                        localization::localized_str!("New Custom Debug Session..."),
+                        None,
+                        |window, cx| {
+                            window.dispatch_action(crate::Start.boxed_clone(), cx);
+                        },
+                    )
+                    .entry(
+                        localization::localized_str!("Edit Global debug.json"),
+                        None,
+                        |window, cx| {
+                            window.dispatch_action(zed_actions::OpenProjectDebugTasks.boxed_clone(), cx);
+                        },
+                    )
+                    .entry(
+                        localization::localized_str!("Open Debug Adapter Logs"),
+                        None,
+                        |window, cx| {
+                            window.dispatch_action(
+                                debugger_tools::OpenDebugAdapterLogs.boxed_clone(),
+                                cx,
+                            );
+                        },
+                    )
+                    .separator()
+                    .entry(
+                        localization::localized_str!("Open Debugger Docs"),
+                        None,
+                        |_, cx| {
+                            cx.open_url("https://zed.dev/docs/debugger");
+                        },
+                    )
+                    .entry(
+                        localization::localized_str!("Browse Debugger Extensions"),
+                        None,
+                        |window, cx| {
+                            window.dispatch_action(
+                                zed_actions::Extensions {
+                                    category_filter: Some(
+                                        zed_actions::ExtensionCategoryFilter::DebugAdapters,
+                                    ),
+                                    id: None,
+                                }
+                                .boxed_clone(),
+                                cx,
+                            );
+                        },
+                    )
+                }))
+            });
+
+        let launch_configs = self.launch_configs.clone();
+        let selected_config = self.selected_launch_config.clone();
+        let config_dropdown = PopoverMenu::new("debug-launch-config-dropdown")
+            .with_handle(self.launch_config_menu_handle.clone())
+            .full_width(true)
+            .anchor(gpui::Anchor::TopLeft)
+            .attach(gpui::Anchor::BottomLeft)
+            .offset(gpui::point(px(0.), px(2.)))
+            .trigger(
+                ButtonLike::new("debug-launch-config-trigger")
+                    .style(ButtonStyle::Transparent)
+                    .size(ButtonSize::None)
+                    .full_width()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(px(24.))
+                            .px_2()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .rounded(px(2.))
+                            .bg(cx.theme().colors().editor_background)
+                            .border_1()
+                            .border_color(cx.theme().colors().border_variant)
+                            .hover(|s| s.border_color(cx.theme().colors().border))
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .justify_start()
+                                    .overflow_hidden()
+                                    .child(
+                                        Label::new(selected_label)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Default)
+                                            .single_line()
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                    ),
+            )
+            .menu(move |window, cx| {
+                let this = this.clone();
+                let configs = launch_configs.clone();
+                let current = selected_config.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    menu = menu.fixed_width(px(210.).into());
+                    let has_configs = !configs.is_empty();
+                    for (kind, scenario) in configs {
+                        let label = scenario.label.clone();
+                        let is_global = matches!(kind, TaskSourceKind::UserInput);
+                        let is_attach = scenario
+                            .config
+                            .get("request")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|r| r.eq_ignore_ascii_case("attach"));
+                        let icon = if is_attach {
+                            IconName::Link
+                        } else {
+                            IconName::PlayFilled
+                        };
+                        let display = if is_global {
+                            format!(
+                                "{} ({})",
+                                label,
+                                localization::localized_str!("Global")
+                            )
+                        } else {
+                            label.to_string()
+                        };
+                        let is_selected = current
+                            == Some(SelectedLaunchConfig::Scenario(label.clone()));
+                        let this = this.clone();
+                        menu = menu.custom_entry(
+                            move |_, _| {
+                                h_flex()
+                                    .w_full()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        Icon::new(icon)
+                                            .size(IconSize::XSmall)
+                                            .color(if is_selected {
+                                                Color::Accent
+                                            } else {
+                                                Color::Muted
+                                            }),
+                                    )
+                                    .child(Label::new(display.clone()).size(LabelSize::Small))
+                                    .into_any_element()
+                            },
+                            move |_, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.select_launch_config(
+                                        SelectedLaunchConfig::Scenario(label.clone()),
+                                        cx,
+                                    );
+                                })
+                                .ok();
+                            },
+                        );
+                    }
+
+                    if has_configs {
+                        menu = menu.separator();
+                    }
+
+                    let this_attach = this.clone();
+                    menu = menu
+                        .entry(
+                            localization::localized_str!("Attach to Running Process..."),
+                            None,
+                            move |window, cx| {
+                                this_attach
+                                    .update(cx, |this, cx| {
+                                        this.select_launch_config(
+                                            SelectedLaunchConfig::AttachToProcess,
+                                            cx,
+                                        );
+                                        this.open_attach_modal_with_preselected_adapter(window, cx);
+                                    })
+                                    .ok();
+                            },
+                        )
+                        .entry(
+                            localization::localized_str!("Add Configuration..."),
+                            None,
+                            |window, cx| {
+                                window.dispatch_action(
+                                    zed_actions::OpenProjectDebugTasks.boxed_clone(),
+                                    cx,
+                                );
+                            },
+                        )
+                        .entry(
+                            localization::localized_str!("More Debug Tasks..."),
+                            None,
+                            |window, cx| {
+                                window.dispatch_action(crate::Start.boxed_clone(), cx);
+                            },
+                        );
+                    menu
+                }))
+            });
+
+        v_flex()
+            .w_full()
+            // Row 1: VS Code sidebar view title bar
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(32.))
+                    .px_3()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        Label::new(localization::localized_str!("Run and Debug"))
+                            .size(LabelSize::Small)
+                            .weight(gpui::FontWeight::MEDIUM),
+                    )
+                    .child(more_actions_menu),
+            )
+            // Row 2: Persistent Launch Bar
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_2()
+                    .pb_2()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        IconButton::new("debug-launch-bar-play", IconName::PlayFilled)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Success)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_selected_launch_config(window, cx);
+                            }))
+                            .tooltip(Tooltip::text(format!(
+                                "{} (F5)",
+                                localization::localized_str!("Start Debugging")
+                            ))),
+                    )
+                    .child(div().flex_1().min_w_0().child(config_dropdown))
+                    .child(
+                        IconButton::new("debug-launch-bar-settings", IconName::Settings)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    zed_actions::OpenProjectDebugTasks.boxed_clone(),
+                                    cx,
+                                );
+                            })
+                            .tooltip(Tooltip::text(localization::localized_str!("Open debug.json"))),
+                    ),
+            )
+    }
+
     pub(crate) fn top_controls_strip(
         &mut self,
         window: &mut Window,
@@ -684,6 +1275,245 @@ impl DebugPanel {
             .map(|session| session.read(cx).running_state())
             .and_then(|state| state.read(cx).thread_status(cx))
             .unwrap_or(project::debugger::session::ThreadStatus::Exited);
+
+        if is_side {
+            let header = self.render_sidebar_launch_header(window, cx);
+            if active_session.is_none() {
+                return Some(header);
+            }
+            return Some(
+                v_flex()
+                    .w_full()
+                    .child(header)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .py_1()
+                            .px_1p5()
+                            .gap_1()
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .child(
+                                        h_flex().gap_1().w_full().when_some(
+                                            active_session
+                                                .as_ref()
+                                                .map(|session| session.read(cx).running_state()),
+                                            |this, running_state| {
+                                                let capabilities =
+                                                    running_state.read(cx).capabilities(cx);
+                                                let running_state = running_state.clone();
+                                                this.child(
+                                                    IconButton::new(
+                                                        "debug-side-continue-pause",
+                                                        if thread_status == ThreadStatus::Stopped {
+                                                            IconName::DebugContinue
+                                                        } else {
+                                                            IconName::DebugPause
+                                                        },
+                                                    )
+                                                    .icon_size(IconSize::Small)
+                                                    .on_click(window.listener_for(
+                                                        &running_state,
+                                                        move |this, _, _window, cx| {
+                                                            if thread_status == ThreadStatus::Stopped {
+                                                                this.continue_thread(cx);
+                                                            } else {
+                                                                this.pause_thread(cx);
+                                                            }
+                                                        },
+                                                    ))
+                                                    .tooltip(Tooltip::text(
+                                                        if thread_status == ThreadStatus::Stopped {
+                                                            localization::localized_str!("Continue")
+                                                        } else {
+                                                            localization::localized_str!("Pause")
+                                                        },
+                                                    )),
+                                                )
+                                                .child(
+                                                    IconButton::new(
+                                                        "debug-side-step-over",
+                                                        IconName::DebugStepOver,
+                                                    )
+                                                    .icon_size(IconSize::Small)
+                                                    .disabled(thread_status != ThreadStatus::Stopped)
+                                                    .on_click(window.listener_for(
+                                                        &running_state,
+                                                        |this, _, _window, cx| {
+                                                            this.step_over(cx);
+                                                        },
+                                                    ))
+                                                    .tooltip(Tooltip::text(
+                                                        localization::localized_str!("Step Over"),
+                                                    )),
+                                                )
+                                                .child(
+                                                    IconButton::new(
+                                                        "debug-side-step-in",
+                                                        IconName::DebugStepInto,
+                                                    )
+                                                    .icon_size(IconSize::Small)
+                                                    .disabled(thread_status != ThreadStatus::Stopped)
+                                                    .on_click(window.listener_for(
+                                                        &running_state,
+                                                        |this, _, _window, cx| {
+                                                            this.step_in(cx);
+                                                        },
+                                                    ))
+                                                    .tooltip(Tooltip::text(
+                                                        localization::localized_str!("Step In"),
+                                                    )),
+                                                )
+                                                .child(
+                                                    IconButton::new(
+                                                        "debug-side-step-out",
+                                                        IconName::DebugStepOut,
+                                                    )
+                                                    .icon_size(IconSize::Small)
+                                                    .disabled(thread_status != ThreadStatus::Stopped)
+                                                    .on_click(window.listener_for(
+                                                        &running_state,
+                                                        |this, _, _window, cx| {
+                                                            this.step_out(cx);
+                                                        },
+                                                    ))
+                                                    .tooltip(Tooltip::text(
+                                                        localization::localized_str!("Step Out"),
+                                                    )),
+                                                )
+                                                .child(Divider::vertical())
+                                                .child(
+                                                    IconButton::new(
+                                                        "debug-side-restart",
+                                                        IconName::RotateCcw,
+                                                    )
+                                                    .icon_size(IconSize::Small)
+                                                    .on_click(window.listener_for(
+                                                        &running_state,
+                                                        |this, _, window, cx| {
+                                                            this.rerun_session(window, cx);
+                                                        },
+                                                    ))
+                                                    .tooltip(Tooltip::text(
+                                                        localization::localized_str!("Rerun Session"),
+                                                    )),
+                                                )
+                                                .child(
+                                                    IconButton::new(
+                                                        "debug-side-stop",
+                                                        IconName::Power,
+                                                    )
+                                                    .icon_size(IconSize::Small)
+                                                    .on_click(window.listener_for(
+                                                        &running_state,
+                                                        |this, _, _window, cx| {
+                                                            if this.session().read(cx).is_building()
+                                                            {
+                                                                this.session().update(
+                                                                    cx,
+                                                                    |session, cx| {
+                                                                        session.shutdown(cx).detach()
+                                                                    },
+                                                                );
+                                                            } else {
+                                                                this.stop_thread(cx);
+                                                            }
+                                                        },
+                                                    ))
+                                                    .tooltip(Tooltip::text(
+                                                        if capabilities
+                                                            .supports_terminate_threads_request
+                                                            .unwrap_or_default()
+                                                        {
+                                                            localization::localized_str!(
+                                                                "Terminate Thread"
+                                                            )
+                                                        } else {
+                                                            localization::localized_str!(
+                                                                "Terminate All Threads"
+                                                            )
+                                                        },
+                                                    )),
+                                                )
+                                                .when(
+                                                    running_state
+                                                        .read(cx)
+                                                        .session()
+                                                        .read(cx)
+                                                        .is_attached(),
+                                                    |this| {
+                                                        this.child(
+                                                            IconButton::new(
+                                                                "debug-side-detach",
+                                                                IconName::DebugDetach,
+                                                            )
+                                                            .icon_size(IconSize::Small)
+                                                            .on_click(window.listener_for(
+                                                                &running_state,
+                                                                |this, _, _, cx| {
+                                                                    this.detach_client(cx);
+                                                                },
+                                                            ))
+                                                            .tooltip(Tooltip::text(
+                                                                localization::localized_str!(
+                                                                    "Detach"
+                                                                ),
+                                                            )),
+                                                        )
+                                                    },
+                                                )
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .justify_between()
+                                    .child(
+                                        h_flex().min_w_0().when_some(
+                                            active_session
+                                                .as_ref()
+                                                .map(|session| session.read(cx).running_state())
+                                                .cloned(),
+                                            |this, running_state| {
+                                                let threads =
+                                                    running_state.update(cx, |running_state, cx| {
+                                                        let session = running_state.session();
+                                                        session.read(cx).is_started().then(|| {
+                                                            session.update(cx, |session, cx| {
+                                                                session.threads(cx)
+                                                            })
+                                                        })
+                                                    });
+                                                let thread_dropdown = threads.and_then(|threads| {
+                                                    self.render_thread_dropdown(
+                                                        &running_state,
+                                                        threads,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                                this.children(thread_dropdown)
+                                            },
+                                        ),
+                                    )
+                                    .child(h_flex().min_w_0().children(self.render_session_menu(
+                                        self.active_session(),
+                                        self.running_state(cx),
+                                        window,
+                                        cx,
+                                    ))),
+                            ),
+                    ),
+            );
+        }
 
         Some(
             div.w_full()
@@ -1591,7 +2421,7 @@ impl Panel for DebugPanel {
     }
 
     fn activation_priority(&self) -> u32 {
-        7
+        4
     }
 
     fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
@@ -1612,8 +2442,20 @@ impl Panel for DebugPanel {
     }
 }
 
+#[derive(Clone)]
+struct DraggedDebugBreakpointsSplitter;
+
+impl Render for DraggedDebugBreakpointsSplitter {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
 impl Render for DebugPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.breakpoints_dragging = false;
+        }
         let this = cx.weak_entity();
 
         if self
@@ -1874,23 +2716,41 @@ impl Render for DebugPanel {
                         .values()
                         .any(|breakpoints| !breakpoints.is_empty());
 
+                    let breakpoints_height = self.breakpoints_height;
+                    let breakpoints_dragging = self.breakpoints_dragging;
                     let breakpoint_list = v_flex()
                         .group("base-breakpoint-list")
                         .when_else(
                             docked_to_bottom,
                             |this| this.min_w_1_3().h_full(),
-                            |this| this.size_full().h_2_3(),
+                            |this| this.w_full().min_h_0(),
                         )
                         .child(
                             h_flex()
                                 .track_focus(&self.breakpoint_list.focus_handle(cx))
-                                .h(Tab::container_height(cx))
-                                .p_1p5()
+                                .h(px(22.))
+                                .px_2()
                                 .w_full()
+                                .items_center()
                                 .justify_between()
-                                .border_b_1()
+                                .border_t_1()
                                 .border_color(cx.theme().colors().border_variant)
-                                .child(Label::new(localization::localized_str!("Breakpoints")).size(LabelSize::Small))
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .child(
+                                            Icon::new(IconName::ChevronDown)
+                                                .size(IconSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                        .child(
+                                            Label::new(localization::localized_str!("Breakpoints"))
+                                                .size(LabelSize::XSmall)
+                                                .weight(gpui::FontWeight::BOLD)
+                                                .color(Color::Muted),
+                                        ),
+                                )
                                 .child(
                                     h_flex().visible_on_hover("base-breakpoint-list").child(
                                         self.breakpoint_list.read(cx).render_control_strip(),
@@ -1927,13 +2787,149 @@ impl Render for DebugPanel {
                                             .child(welcome_experience)
                                             .child(Divider::vertical().h_full()),
                                     )
-                                } else {
+                                } else if !self.launch_configs.is_empty() {
                                     this.child(
                                         v_flex()
                                             .size_full()
-                                            .child(welcome_experience)
-                                            .child(Divider::horizontal())
-                                            .child(breakpoint_list),
+                                            .child(breakpoint_list.flex_1()),
+                                    )
+                                } else {
+                                    let compact_guide = v_flex()
+                                        .w_full()
+                                        .px_4()
+                                        .py_3()
+                                        .gap_2p5()
+                                        .child(
+                                            div()
+                                                .id("sidebar-run-and-debug")
+                                                .w_full()
+                                                .h(px(28.))
+                                                .px_3()
+                                                .rounded(px(2.))
+                                                .bg(cx.theme().colors().text_accent)
+                                                .hover(|s| s.opacity(0.9))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .child(
+                                                    Label::new(localization::localized_str!(
+                                                        "Run and Debug"
+                                                    ))
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Custom(gpui::white())),
+                                                )
+                                                .on_click(|_, window, cx| {
+                                                    window.dispatch_action(
+                                                        crate::Start.boxed_clone(),
+                                                        cx,
+                                                    );
+                                                }),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .gap_1()
+                                                .child(
+                                                    Label::new(localization::localized_str!(
+                                                        "To customize Run and Debug, create a debug.json file."
+                                                    ))
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("sidebar-create-debug-json")
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.opacity(0.8))
+                                                        .child(
+                                                            Label::new(localization::localized_str!(
+                                                                "Create debug.json file"
+                                                            ))
+                                                            .size(LabelSize::Small)
+                                                            .color(Color::Accent),
+                                                        )
+                                                        .on_click(|_, window, cx| {
+                                                            window.dispatch_action(
+                                                                zed_actions::OpenProjectDebugTasks
+                                                                    .boxed_clone(),
+                                                                cx,
+                                                            );
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("sidebar-attach-to-process")
+                                                .w_full()
+                                                .h(px(26.))
+                                                .px_3()
+                                                .rounded(px(2.))
+                                                .bg(cx.theme().colors().element_background)
+                                                .border_1()
+                                                .border_color(cx.theme().colors().border_variant)
+                                                .hover(|s| {
+                                                    s.bg(cx.theme().colors().element_hover)
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .child(
+                                                    Label::new(localization::localized_str!(
+                                                        "Attach to Process"
+                                                    ))
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Default),
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_attach_modal_with_preselected_adapter(
+                                                        window, cx,
+                                                    );
+                                                })),
+                                        );
+                                    this.child(
+                                        v_flex()
+                                            .size_full()
+                                            .on_drag_move::<DraggedDebugBreakpointsSplitter>(cx.listener(
+                                                |this, e: &gpui::DragMoveEvent<DraggedDebugBreakpointsSplitter>, window, cx| {
+                                                    this.breakpoints_dragging = true;
+                                                    let max_height = (window.viewport_size().height * 0.7).max(px(140.));
+                                                    let new_height = (e.bounds.bottom() - e.event.position.y)
+                                                        .clamp(px(90.), max_height);
+                                                    if new_height != this.breakpoints_height {
+                                                        this.breakpoints_height = new_height;
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .id("debug-panel-guide-scroll")
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .overflow_y_scroll()
+                                                    .child(compact_guide),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("debug-panel-breakpoints-splitter")
+                                                    .h(px(4.))
+                                                    .w_full()
+                                                    .flex_none()
+                                                    .cursor_ns_resize()
+                                                    .when(breakpoints_dragging, |el| {
+                                                        el.bg(cx.theme().colors().border_focused)
+                                                    })
+                                                    .hover(|s| s.bg(cx.theme().colors().border_focused))
+                                                    .on_drag(DraggedDebugBreakpointsSplitter, |dragged, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        cx.new(|_| dragged.clone())
+                                                    })
+                                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                    }),
+                                            )
+                                            .child(breakpoint_list.flex_none().h(breakpoints_height)),
                                     )
                                 }
                             }),

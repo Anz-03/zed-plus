@@ -574,6 +574,13 @@ impl RemoteConnection for SshRemoteConnection {
         })
     }
 
+    fn ssh_transport_args(&self) -> Option<(Vec<String>, Vec<String>)> {
+        Some((
+            self.socket.ssh_command_options(),
+            self.socket.connection_options.ssh_destination_args(),
+        ))
+    }
+
     fn upload_directory(
         &self,
         src_path: PathBuf,

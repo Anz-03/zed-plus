@@ -1,7 +1,7 @@
 use std::any::TypeId;
 use std::borrow::Cow;
 use std::cmp::min;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use editor::{
     SelectionEffects,
 };
 use gpui::{
-    Action, AnyElement, App, ClipboardItem, Context, Entity, EntityId, EventEmitter, FocusHandle,
+    Action, AnyElement, App, ClipboardEntry, Context, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, Global, ImageSource, InteractiveElement, IntoElement, IsZero, Pixels, Render,
     Resource, RetainAllImageCache, ScrollHandle, SharedString, SharedUri, Subscription, Task,
     WeakEntity, Window, point, px,
@@ -32,7 +32,7 @@ use theme::{SystemAppearance, Theme, ThemeRegistry};
 use theme_settings::ThemeSettings;
 use ui::utils::WithRemSize;
 use ui::{
-    ContextMenu, LinkPreview, ScrollAxes, Scrollbars, WithScrollbar, prelude::*, right_click_menu,
+    Checkbox, LinkPreview, ScrollAxes, Scrollbars, ToggleState, WithScrollbar, prelude::*,
 };
 use util::{
     ResultExt,
@@ -53,6 +53,7 @@ use workspace::{
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
 
+use crate::live_edit::{self, BlockKind, MarkdownEditMode, SourceBlock};
 use crate::markdown_preview_settings::MarkdownPreviewSettings;
 use crate::{
     CloseAndReturnToEditor, OpenFollowingPreview, OpenPreview, OpenPreviewToTheSide, ScrollDown,
@@ -86,6 +87,17 @@ pub struct MarkdownPreviewView {
     /// background parse is in flight. Tracked so matches can be invalidated once it lands.
     markdown_parse_pending: bool,
     nav_history: Option<ItemNavHistory>,
+    language_registry: Arc<LanguageRegistry>,
+    edit_mode: MarkdownEditMode,
+    source_text: SharedString,
+    source_blocks: Vec<SourceBlock>,
+    block_markdowns: Vec<Entity<Markdown>>,
+    focused_block_index: Option<usize>,
+    focused_block_range: Option<Range<usize>>,
+    focused_block_trailing_newline: bool,
+    block_editor: Option<Entity<Editor>>,
+    _block_editor_subscription: Option<Subscription>,
+    is_syncing_block_edit: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -391,7 +403,7 @@ impl MarkdownPreviewView {
             let markdown = cx.new(|cx| {
                 Markdown::new_with_options(
                     SharedString::default(),
-                    Some(language_registry),
+                    Some(language_registry.clone()),
                     None,
                     MarkdownOptions {
                         parse_html: true,
@@ -429,6 +441,17 @@ impl MarkdownPreviewView {
                 mode,
                 markdown_parse_pending: false,
                 nav_history: None,
+                language_registry,
+                edit_mode: MarkdownEditMode::LiveEdit,
+                source_text: SharedString::default(),
+                source_blocks: Vec::new(),
+                block_markdowns: Vec::new(),
+                focused_block_index: None,
+                focused_block_range: None,
+                focused_block_trailing_newline: false,
+                block_editor: None,
+                _block_editor_subscription: None,
+                is_syncing_block_edit: false,
             };
 
             this.set_editor(active_editor, window, cx);
@@ -691,7 +714,7 @@ impl MarkdownPreviewView {
                 }
 
                 editor.update(cx, |editor, cx| {
-                    let contents = editor
+                    let contents: SharedString = editor
                         .buffer()
                         .read(cx)
                         .as_singleton()?
@@ -707,6 +730,7 @@ impl MarkdownPreviewView {
             view.update(cx, move |view, cx| {
                 if let Some((contents, selection_start)) = update {
                     view.hovered_url = None;
+                    view.sync_live_edit_blocks(contents.clone(), cx);
                     view.markdown.update(cx, |markdown, cx| {
                         markdown.reset(contents, cx);
                     });
@@ -1929,6 +1953,682 @@ impl Item for MarkdownPreviewView {
     }
 }
 
+impl MarkdownPreviewView {
+    fn underlying_buffer(&self, cx: &App) -> Option<Entity<Buffer>> {
+        self.active_editor
+            .as_ref()
+            .and_then(|state| state.editor.read(cx).buffer().read(cx).as_singleton())
+    }
+
+    fn sync_live_edit_blocks(&mut self, contents: SharedString, cx: &mut Context<Self>) {
+        self.source_text = contents.clone();
+        self.source_blocks = live_edit::parse_source_blocks(contents.as_ref());
+        if self.is_syncing_block_edit {
+            return;
+        }
+        let mut existing_pool: HashMap<SharedString, VecDeque<Entity<Markdown>>> = HashMap::new();
+        for md in std::mem::take(&mut self.block_markdowns) {
+            let key = md.read(cx).source().clone();
+            existing_pool.entry(key).or_default().push_back(md);
+        }
+        let registry = self.language_registry.clone();
+        self.block_markdowns = self
+            .source_blocks
+            .iter()
+            .map(|block| {
+                let slice = contents
+                    .as_ref()
+                    .get(block.byte_range.clone())
+                    .unwrap_or("");
+                let display_slice: SharedString = match block.kind {
+                    BlockKind::TaskListItem { .. } => {
+                        let trimmed = slice.trim_start();
+                        let stripped = trimmed
+                            .strip_prefix("- [ ] ")
+                            .or_else(|| trimmed.strip_prefix("- [x] "))
+                            .or_else(|| trimmed.strip_prefix("- [X] "))
+                            .or_else(|| trimmed.strip_prefix("* [ ] "))
+                            .or_else(|| trimmed.strip_prefix("* [x] "))
+                            .or_else(|| trimmed.strip_prefix("* [X] "))
+                            .or_else(|| trimmed.strip_prefix("+ [ ] "))
+                            .or_else(|| trimmed.strip_prefix("+ [x] "))
+                            .or_else(|| trimmed.strip_prefix("+ [X] "))
+                            .unwrap_or(trimmed);
+                        SharedString::from(stripped.trim_end().to_owned())
+                    }
+                    _ => SharedString::from(slice.trim_end_matches('\n').to_owned()),
+                };
+                if let Some(reused) = existing_pool
+                    .get_mut(&display_slice)
+                    .and_then(|queue| queue.pop_front())
+                {
+                    return reused;
+                }
+                cx.new(|cx| {
+                    Markdown::new_with_options(
+                        display_slice,
+                        Some(registry.clone()),
+                        None,
+                        MarkdownOptions {
+                            parse_html: true,
+                            render_mermaid_diagrams: true,
+                            parse_heading_slugs: true,
+                            render_metadata_blocks: true,
+                            ..Default::default()
+                        },
+                        cx,
+                    )
+                })
+            })
+            .collect();
+    }
+
+    fn enter_block_edit(&mut self, block_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_block_index == Some(block_index) && self.block_editor.is_some() {
+            if let Some(editor) = &self.block_editor {
+                editor.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            return;
+        }
+        if self.focused_block_index.is_some() {
+            self.exit_block_edit(window, cx);
+        }
+        let Some(block) = self.source_blocks.get(block_index).cloned() else {
+            return;
+        };
+        let raw_slice = self
+            .source_text
+            .as_ref()
+            .get(block.byte_range.clone())
+            .unwrap_or("")
+            .to_string();
+        let trailing_newline = raw_slice.ends_with('\n');
+        let body = if trailing_newline {
+            raw_slice[..raw_slice.len() - 1].to_string()
+        } else {
+            raw_slice
+        };
+
+        let registry = self.language_registry.clone();
+        let block_editor = cx.new(|cx| {
+            let mut editor = Editor::auto_height_unbounded(1, window, cx);
+            editor.set_text(body, window, cx);
+            editor
+        });
+        if let Some(buf) = block_editor.read(cx).buffer().read(cx).as_singleton() {
+            cx.spawn(async move |_, cx| {
+                if let Ok(lang) = registry.language_for_name("Markdown").await {
+                    let _ = buf.update(cx, |buffer, cx| buffer.set_language(Some(lang), cx));
+                }
+            })
+            .detach();
+        }
+
+        let subscription = cx.subscribe_in(
+            &block_editor,
+            window,
+            |this, _editor, event: &EditorEvent, _window, cx| {
+                if matches!(event, EditorEvent::BufferEdited | EditorEvent::Edited { .. }) {
+                    this.sync_focused_block_to_buffer(cx);
+                }
+            },
+        );
+
+        block_editor.read(cx).focus_handle(cx).focus(window, cx);
+        self.focused_block_index = Some(block_index);
+        self.focused_block_range = Some(block.byte_range);
+        self.focused_block_trailing_newline = trailing_newline;
+        self.block_editor = Some(block_editor);
+        self._block_editor_subscription = Some(subscription);
+        cx.notify();
+    }
+
+    fn sync_focused_block_to_buffer(&mut self, cx: &mut Context<Self>) {
+        let (Some(block_editor), Some(old_range), Some(buffer)) = (
+            self.block_editor.clone(),
+            self.focused_block_range.clone(),
+            self.underlying_buffer(cx),
+        ) else {
+            return;
+        };
+        let mut new_text = block_editor.read(cx).text(cx);
+        if self.focused_block_trailing_newline && !new_text.ends_with('\n') {
+            new_text.push('\n');
+        }
+        if self.source_text.as_ref().get(old_range.clone()) == Some(new_text.as_str()) {
+            return;
+        }
+        let new_len = new_text.len();
+        self.is_syncing_block_edit = true;
+        buffer.update(cx, |buffer, cx| {
+            let max_len = buffer.len();
+            let clamped_start = old_range.start.min(max_len);
+            let clamped_end = old_range.end.min(max_len).max(clamped_start);
+            buffer.edit([(clamped_start..clamped_end, new_text.as_str())], None, cx);
+        });
+        let updated_full: SharedString = buffer.read(cx).as_rope().to_string().into();
+        self.focused_block_range = Some(old_range.start..(old_range.start + new_len));
+        self.source_text = updated_full.clone();
+        self.source_blocks = live_edit::parse_source_blocks(updated_full.as_ref());
+        self.is_syncing_block_edit = false;
+    }
+
+    fn exit_block_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_editor.is_none() {
+            return;
+        }
+        self.sync_focused_block_to_buffer(cx);
+        self.focused_block_index = None;
+        self.focused_block_range = None;
+        self.focused_block_trailing_newline = false;
+        self.block_editor = None;
+        self._block_editor_subscription = None;
+        if let Some(buffer) = self.underlying_buffer(cx) {
+            let full_text: SharedString = buffer.read(cx).as_rope().to_string().into();
+            self.sync_live_edit_blocks(full_text.clone(), cx);
+            self.markdown.update(cx, |md, cx| md.reset(full_text, cx));
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_task_checkbox(&mut self, block_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.source_blocks.get(block_index).cloned() else {
+            return;
+        };
+        let Some((range, replacement)) = live_edit::checkbox_toggle_edit(&block) else {
+            return;
+        };
+        let Some(buffer) = self.underlying_buffer(cx) else {
+            return;
+        };
+        buffer.update(cx, |buffer, cx| {
+            let max_len = buffer.len();
+            if range.end <= max_len {
+                buffer.edit([(range, replacement)], None, cx);
+            }
+        });
+        let full_text: SharedString = buffer.read(cx).as_rope().to_string().into();
+        self.sync_live_edit_blocks(full_text.clone(), cx);
+        self.markdown.update(cx, |md, cx| md.reset(full_text, cx));
+        self.update_markdown_from_active_editor(false, false, window, cx);
+        cx.notify();
+    }
+
+    fn apply_toolbar_snippet(
+        &mut self,
+        prefix: &str,
+        suffix: &str,
+        placeholder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(block_editor) = self.block_editor.clone() {
+            let current = block_editor.read(cx).text(cx);
+            let updated = if suffix.is_empty() {
+                if current.is_empty() {
+                    format!("{prefix}{placeholder}")
+                } else {
+                    format!("{prefix}{current}")
+                }
+            } else if current.is_empty() {
+                format!("{prefix}{placeholder}{suffix}")
+            } else {
+                format!("{current}{prefix}{placeholder}{suffix}")
+            };
+            block_editor.update(cx, |ed, cx| ed.set_text(updated, window, cx));
+            self.sync_focused_block_to_buffer(cx);
+            block_editor.read(cx).focus_handle(cx).focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let Some(buffer) = self.underlying_buffer(cx) else {
+            return;
+        };
+        let snippet = format!("{prefix}{placeholder}{suffix}");
+        buffer.update(cx, |buffer, cx| {
+            let len = buffer.len();
+            let sep = if len == 0 || buffer.as_rope().to_string().ends_with("\n\n") {
+                ""
+            } else if buffer.as_rope().to_string().ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            buffer.edit([(len..len, format!("{sep}{snippet}\n").as_str())], None, cx);
+        });
+        let full_text: SharedString = buffer.read(cx).as_rope().to_string().into();
+        self.sync_live_edit_blocks(full_text.clone(), cx);
+        self.markdown.update(cx, |md, cx| md.reset(full_text, cx));
+        if !self.source_blocks.is_empty() {
+            self.enter_block_edit(self.source_blocks.len() - 1, window, cx);
+        }
+    }
+
+    fn format_focused_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(block_editor) = self.block_editor.clone() {
+            let raw = block_editor.read(cx).text(cx);
+            let formatted = live_edit::format_markdown_table(&raw).trim_end_matches('\n').to_string();
+            block_editor.update(cx, |ed, cx| ed.set_text(formatted, window, cx));
+            self.sync_focused_block_to_buffer(cx);
+            cx.notify();
+        }
+    }
+
+    fn try_paste_clipboard_image(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(clipboard) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let image_bytes = clipboard.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(img) => Some(img.bytes().to_vec()),
+            _ => None,
+        });
+        let Some(bytes) = image_bytes else {
+            return false;
+        };
+        let md_path = self
+            .base_directory
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("document.md");
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let slug = format!("{secs}");
+        let (abs_path, md_link) = live_edit::build_pasted_image_target(&md_path, "assets", &slug);
+        if let Some(parent) = abs_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::write(&abs_path, &bytes).is_err() {
+            return false;
+        }
+        if let Some(block_editor) = self.block_editor.clone() {
+            let current = block_editor.read(cx).text(cx);
+            let updated = if current.is_empty() {
+                md_link
+            } else {
+                format!("{current}\n{md_link}")
+            };
+            block_editor.update(cx, |ed, cx| ed.set_text(updated, window, cx));
+            self.sync_focused_block_to_buffer(cx);
+            cx.notify();
+        } else {
+            self.apply_toolbar_snippet("", "", &md_link, window, cx);
+            self.exit_block_edit(window, cx);
+        }
+        true
+    }
+
+    fn render_live_edit_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (words, minutes) = live_edit::word_count_and_reading_minutes(self.source_text.as_ref());
+        let is_live = self.edit_mode == MarkdownEditMode::LiveEdit;
+        let is_table_focused = self
+            .focused_block_index
+            .and_then(|ix| self.source_blocks.get(ix))
+            .is_some_and(|b| b.kind == BlockKind::Table);
+
+        v_flex()
+            .flex_none()
+            .w_full()
+            .py(DynamicSpacing::Base06.rems(cx))
+            .px(DynamicSpacing::Base08.rems(cx))
+            .bg(cx.theme().colors().toolbar_background)
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
+            .child(
+                h_flex()
+                    .h_8()
+                    .w_full()
+                    .gap_1()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new("md-mode-live", localization::localized_str!("Live Edit"))
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(if is_live { ButtonStyle::Tinted(ui::TintColor::Accent) } else { ButtonStyle::Subtle })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.edit_mode = MarkdownEditMode::LiveEdit;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("md-mode-source", localization::localized_str!("Source"))
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.exit_block_edit(window, cx);
+                                this.close_and_return_to_editor(&CloseAndReturnToEditor, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("md-mode-split", localization::localized_str!("Split Preview"))
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.exit_block_edit(window, cx);
+                                if let (Some(workspace), Some(editor)) = (
+                                    this.workspace.upgrade(),
+                                    this.active_editor.as_ref().map(|s| s.editor.clone()),
+                                ) {
+                                    workspace.update(cx, |workspace, cx| {
+                                        workspace.split_item(
+                                            workspace::SplitDirection::Left,
+                                            Box::new(editor),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(px(14.)).mx_1().bg(cx.theme().colors().border_variant))
+                    .child(
+                        Button::new("md-fmt-h1", "H1")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_toolbar_snippet("# ", "", "Heading 1", window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("md-fmt-h2", "H2")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_toolbar_snippet("## ", "", "Heading 2", window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("md-fmt-h3", "H3")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_toolbar_snippet("### ", "", "Heading 3", window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("md-fmt-bold", "B")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_toolbar_snippet("**", "**", "bold", window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("md-fmt-italic", "I")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_toolbar_snippet("*", "*", "italic", window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("md-fmt-code", "<>")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_toolbar_snippet("`", "`", "code", window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("md-fmt-task", "- [ ]")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_toolbar_snippet("- [ ] ", "", "Todo", window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("md-fmt-table", localization::localized_str!("Insert Table"))
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_toolbar_snippet(
+                                    "| Col 1 | Col 2 | Col 3 |\n| --- | --- | --- |\n| ",
+                                    " |  |  |",
+                                    "Value",
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .when(is_table_focused, |this| {
+                        this.child(
+                            Button::new("md-fmt-format-table", localization::localized_str!("Format Table"))
+                                .size(ButtonSize::Compact)
+                                .label_size(LabelSize::XSmall)
+                                .style(ButtonStyle::Subtle)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.format_focused_table(window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("md-fmt-paste-img", localization::localized_str!("Paste Image"))
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::XSmall)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let _ = this.try_paste_clipboard_image(window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Label::new(format!("{words} 字 · 约 {minutes} 分钟"))
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        IconButton::new("md-toolbar-show-source", IconName::Code)
+                            .icon_size(IconSize::Small)
+                            .style(ButtonStyle::Subtle)
+                            .tooltip(ui::Tooltip::text(localization::localized_str!("Show Source")))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.exit_block_edit(window, cx);
+                                this.close_and_return_to_editor(
+                                    &CloseAndReturnToEditor,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
+            ),
+            )
+            .when(false, |this| {
+                let _ = window;
+                this
+            })
+    }
+
+    fn render_live_edit_blocks(
+        &self,
+        preview_theme: &Option<Arc<Theme>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let markdown_style = if let Some(theme) = preview_theme {
+            MarkdownStyle::themed_with_overrides(
+                MarkdownFont::Preview,
+                theme.colors(),
+                theme.syntax(),
+                window,
+                cx,
+            )
+        } else {
+            MarkdownStyle::themed(MarkdownFont::Preview, window, cx)
+        };
+
+        let active_editor = self
+            .active_editor
+            .as_ref()
+            .map(|state| state.editor.clone());
+        let source_project_path = active_editor
+            .as_ref()
+            .and_then(|editor| Self::project_path_for_active_editor(editor.read(cx), cx));
+        let mut project = None;
+        let mut workspace_directory = None;
+        if let Some(workspace_entity) = self.workspace.upgrade() {
+            let project_entity = workspace_entity.read(cx).project().clone();
+            if let Some(tree) = project_entity.read(cx).worktrees(cx).next() {
+                workspace_directory = Some(tree.read(cx).abs_path().to_path_buf());
+            }
+            project = Some(project_entity);
+        }
+
+        v_flex()
+            .w_full()
+            .gap_1p5()
+            .children(self.source_blocks.iter().enumerate().map(|(ix, block)| {
+                if self.focused_block_index == Some(ix) {
+                    if let Some(block_editor) = self.block_editor.clone() {
+                        return v_flex()
+                            .id(SharedString::from(format!("md-live-block-edit-{ix}")))
+                            .w_full()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(cx.theme().colors().element_hover.opacity(0.3))
+                            .shadow_sm()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_action(cx.listener(|this, _: &editor::actions::Cancel, window, cx| {
+                                this.exit_block_edit(window, cx);
+                            }))
+                            .on_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
+                                if !this.try_paste_clipboard_image(window, cx) {
+                                    cx.propagate();
+                                }
+                            }))
+                            .child(block_editor)
+                            .into_any_element();
+                    }
+                }
+
+                let Some(block_md) = self.block_markdowns.get(ix).cloned() else {
+                    return div().into_any_element();
+                };
+                let base_directory = self.base_directory.clone();
+                let workspace_directory = workspace_directory.clone();
+                let project = project.clone();
+                let source_project_path = source_project_path.clone();
+                let md_el = MarkdownElement::new(block_md, markdown_style.clone())
+                    .code_block_renderer(CodeBlockRenderer::Default {
+                        copy_button_visibility: CopyButtonVisibility::VisibleOnHover,
+                        wrap_button_visibility: markdown::WrapButtonVisibility::Hidden,
+                        border: false,
+                    })
+                    .image_resolver(move |dest_url, cx| {
+                        resolve_preview_image(
+                            dest_url,
+                            base_directory.as_deref(),
+                            workspace_directory.as_deref(),
+                            project.as_ref(),
+                            source_project_path.as_ref(),
+                            PathStyle::local(),
+                            cx,
+                        )
+                    });
+
+                if let BlockKind::TaskListItem { checked } = block.kind {
+                    return h_flex()
+                        .id(SharedString::from(format!("md-live-task-{ix}")))
+                        .w_full()
+                        .px_1p5()
+                        .py_0p5()
+                        .gap_2()
+                        .items_start()
+                        .rounded_sm()
+                        .cursor_text()
+                        .hover(|s| s.bg(cx.theme().colors().element_hover.opacity(0.35)))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.enter_block_edit(ix, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .pt(px(3.))
+                                .flex_none()
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    Checkbox::new(
+                                        SharedString::from(format!("md-live-checkbox-{ix}")),
+                                        if checked {
+                                            ToggleState::Selected
+                                        } else {
+                                            ToggleState::Unselected
+                                        },
+                                    )
+                                    .fill()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_task_checkbox(ix, window, cx);
+                                    })),
+                                ),
+                        )
+                        .child(div().flex_1().min_w_0().child(md_el))
+                        .into_any_element();
+                }
+
+                div()
+                    .id(SharedString::from(format!("md-live-block-{ix}")))
+                    .w_full()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_text()
+                    .hover(|s| s.bg(cx.theme().colors().element_hover.opacity(0.35)))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.enter_block_edit(ix, window, cx);
+                    }))
+                    .child(md_el)
+                    .into_any_element()
+            }))
+            .child(
+                div()
+                    .id("md-live-edit-tail-spacer")
+                    .w_full()
+                    .h(px(120.))
+                    .cursor_text()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.block_editor.is_some() {
+                            this.exit_block_edit(window, cx);
+                        } else if this.source_blocks.is_empty() {
+                            this.apply_toolbar_snippet("", "", "", window, cx);
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for MarkdownPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preview_theme = self.resolve_preview_theme(cx);
@@ -1938,7 +2638,8 @@ impl Render for MarkdownPreviewView {
             .unwrap_or_else(|| cx.theme().colors().editor_background);
         let preview_font_size = ThemeSettings::get_global(cx).markdown_preview_font_size(cx);
         let hovered_url = self.hovered_url.clone();
-        div()
+        let max_width = MarkdownPreviewSettings::get_global(cx).max_width;
+        v_flex()
             .image_cache(self.image_cache.clone())
             .id("MarkdownPreview")
             .key_context("MarkdownPreview")
@@ -1965,88 +2666,52 @@ impl Render for MarkdownPreviewView {
             .min_h_0()
             .relative()
             .bg(bg_color)
+            .child(self.render_live_edit_toolbar(window, cx))
             .child(
-                WithRemSize::new(preview_font_size).size_full().child(
-                    div()
-                        .id("markdown-preview-scroll-container")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll_handle)
-                        .restrict_scroll_to_axis()
-                        .p_4()
-                        .child({
-                            let markdown_element =
-                                self.render_markdown_element(&preview_theme, window, cx);
-                            let markdown = self.markdown.clone();
-                            let max_width = MarkdownPreviewSettings::get_global(cx).max_width;
-                            let content = right_click_menu("markdown-preview-context-menu")
-                                .trigger(move |_, _, _| markdown_element)
-                                .maybe_menu(move |window, cx| {
-                                    let focus = window.focused(cx);
-                                    let markdown = markdown.read(cx);
-                                    let context_menu_link = markdown.context_menu_link().cloned();
-                                    let selected_text =
-                                        markdown.context_menu_selected_text().cloned();
-                                    let selected_markdown =
-                                        markdown.context_menu_selected_markdown().cloned();
-                                    if context_menu_link.is_none()
-                                        && selected_text.is_none()
-                                        && selected_markdown.is_none()
-                                    {
-                                        return None;
-                                    }
-                                    Some(ContextMenu::build(window, cx, move |menu, _, _cx| {
-                                        menu.when_some(focus, |menu, focus| menu.context(focus))
-                                            .when_some(selected_text, |menu, text| {
-                                                menu.entry(
-                                                    localization::localized_str!("Copy"),
-                                                    Some(Box::new(markdown::Copy)),
-                                                    move |_, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                text.to_string(),
-                                                            ),
-                                                        );
-                                                    },
-                                                )
-                                            })
-                                            .when_some(selected_markdown, |menu, text| {
-                                                menu.entry(
-                                                    localization::localized_str!("Copy as Markdown"),
-                                                    Some(Box::new(markdown::CopyAsMarkdown)),
-                                                    move |_, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                text.to_string(),
-                                                            ),
-                                                        );
-                                                    },
-                                                )
-                                            })
-                                            .when_some(context_menu_link, |menu, url| {
-                                                menu.entry(localization::localized_str!("Copy Link"), None, move |_, cx| {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(url.to_string()),
-                                                    );
-                                                })
-                                            })
-                                    }))
-                                });
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        WithRemSize::new(preview_font_size).size_full().child(
                             div()
-                                .w_full()
-                                .when_some(max_width, |this, max_width| {
-                                    this.max_w(max_width).mx_auto()
-                                })
-                                .child(content)
-                        }),
-                ),
-            )
-            .custom_scrollbars(
-                Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
-                    .show_along(ScrollAxes::Vertical)
-                    .tracked_scroll_handle(&self.scroll_handle),
-                window,
-                cx,
+                                .id("markdown-preview-scroll-container")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll_handle)
+                                .restrict_scroll_to_axis()
+                                .p_4()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        if this.block_editor.is_some() {
+                                            this.exit_block_edit(window, cx);
+                                        }
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .when_some(max_width, |this, max_width| {
+                                            this.max_w(max_width).mx_auto()
+                                        })
+                                        .child(if self.edit_mode == MarkdownEditMode::LiveEdit {
+                                            self.render_live_edit_blocks(&preview_theme, window, cx)
+                                        } else {
+                                            self.render_markdown_element(&preview_theme, window, cx)
+                                                .into_any_element()
+                                        }),
+                                ),
+                        ),
+                    )
+                    .custom_scrollbars(
+                        Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
+                            .show_along(ScrollAxes::Vertical)
+                            .tracked_scroll_handle(&self.scroll_handle),
+                        window,
+                        cx,
+                    ),
             )
             .when_some(hovered_url, |this, hovered_url| {
                 this.child(

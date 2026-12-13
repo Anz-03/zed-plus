@@ -55,8 +55,9 @@ use ui::{
 use update_version::UpdateVersion;
 use util::ResultExt;
 use workspace::{
-    AccessibleMode, MultiWorkspace, ToggleBottomDock, ToggleLeftDock, ToggleRightDock,
-    ToggleWorktreeSecurity, Workspace, notifications::{NotifyResultExt, NotifyTaskExt as _},
+    AccessibleMode, GoBack, GoForward, MultiWorkspace, ToggleBottomDock, ToggleFileFinder,
+    ToggleWorktreeSecurity, Workspace,
+    notifications::{NotifyResultExt, NotifyTaskExt as _},
 };
 
 use zed_actions::OpenRemote;
@@ -325,52 +326,62 @@ impl Render for TitleBar {
             }
         }
 
+        let command_center_project_name = project_name.clone();
+
         children.push(
             h_flex()
+                .flex_1()
+                .min_w_0()
                 .h_full()
-                .gap_0p5()
-                .map(|title_bar| {
-                    let mut render_project_items = title_bar_settings.show_branch_name
-                        || title_bar_settings.show_project_items;
-                    title_bar
-                        .when_some(
-                            self.application_menu.clone().filter(|_| !show_menus),
-                            |title_bar, menu| {
-                                // Hide the project/branch items to make room when the
-                                // menu bar is expanded -- except in accessible mode,
-                                // where the menu bar is always expanded but those
-                                // controls must still remain reachable.
-                                render_project_items &= !menu
-                                    .update(cx, |menu, cx| menu.all_menus_shown(cx))
-                                    || cx.accessible_mode();
-                                title_bar.child(menu)
-                            },
-                        )
-                        .children(self.render_restricted_mode(cx))
-                        .when(render_project_items, |title_bar| {
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_0p5()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .map(|title_bar| {
+                            let mut render_project_items = title_bar_settings.show_branch_name
+                                || title_bar_settings.show_project_items;
                             title_bar
-                                .when(title_bar_settings.show_project_items, |title_bar| {
-                                    title_bar
-                                        .children(self.render_project_host(cx))
-                                        .child(self.render_project_name(project_name, window, cx))
-                                })
                                 .when_some(
-                                    repository.filter(|_| is_git_enabled),
-                                    |title_bar, repository| {
-                                        title_bar.children(self.render_worktree_and_branch(
-                                            repository,
-                                            linked_worktree_name,
-                                            cx,
-                                        ))
+                                    self.application_menu.clone().filter(|_| !show_menus),
+                                    |title_bar, menu| {
+                                        // Hide the project/branch items to make room when the
+                                        // menu bar is expanded -- except in accessible mode,
+                                        // where the menu bar is always expanded but those
+                                        // controls must still remain reachable.
+                                        render_project_items &= !menu
+                                            .update(cx, |menu, cx| menu.all_menus_shown(cx))
+                                            || cx.accessible_mode();
+                                        title_bar.child(menu)
                                     },
                                 )
+                                .children(self.render_restricted_mode(cx))
+                                .when(render_project_items, |title_bar| {
+                                    title_bar
+                                        .when(title_bar_settings.show_project_items, |title_bar| {
+                                            title_bar.children(self.render_project_host(cx))
+                                        })
+                                        .when_some(
+                                            repository.filter(|_| is_git_enabled),
+                                            |title_bar, repository| {
+                                                title_bar.children(self.render_worktree_and_branch(
+                                                    repository,
+                                                    linked_worktree_name,
+                                                    cx,
+                                                ))
+                                            },
+                                        )
+                                })
                         })
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_collaborator_list(window, cx)),
+                )
                 .into_any_element(),
         );
 
-        children.push(self.render_collaborator_list(window, cx).into_any_element());
+        children.push(
+            self.render_command_center(command_center_project_name, cx)
+                .into_any_element(),
+        );
 
         if title_bar_settings.show_onboarding_banner {
             if let Some(banner) = &self.banner {
@@ -396,36 +407,40 @@ impl Render for TitleBar {
 
         children.push(
             h_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_end()
                 .pr_1()
-                .gap_1()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(self.render_call_controls(window, cx))
-                .children(self.render_connection_status(status, cx))
-                .child(self.update_version.clone())
-                .child(self.render_dock_toggle_buttons(window, cx))
-                .when(
-                    user.is_none()
-                        && is_signed_out_or_auth_error
-                        && TitleBarSettings::get_global(cx).show_sign_in,
-                    |this| this.child(self.render_sign_in_button(cx)),
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_call_controls(window, cx))
+                        .children(self.render_connection_status(status, cx))
+                        .child(self.update_version.clone())
+                        .child(self.render_dock_toggle_buttons(window, cx))
+                        .when(
+                            user.is_none()
+                                && is_signed_out_or_auth_error
+                                && TitleBarSettings::get_global(cx).show_sign_in,
+                            |this| this.child(self.render_sign_in_button(cx)),
+                        )
+                        .when(is_signing_in, |this| {
+                            this.child(
+                                Label::new(localization::localized_str!("Signing in…"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .with_animation(
+                                        "signing-in",
+                                        Animation::new(Duration::from_secs(2))
+                                            .repeat()
+                                            .with_easing(pulsating_between(0.4, 0.8)),
+                                        |label, delta| label.alpha(delta),
+                                    ),
+                            )
+                        }),
                 )
-                .when(is_signing_in, |this| {
-                    this.child(
-                        Label::new(localization::localized_str!("Signing in…"))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .with_animation(
-                                "signing-in",
-                                Animation::new(Duration::from_secs(2))
-                                    .repeat()
-                                    .with_easing(pulsating_between(0.4, 0.8)),
-                                |label, delta| label.alpha(delta),
-                            ),
-                    )
-                })
-                .when(TitleBarSettings::get_global(cx).show_user_menu, |this| {
-                    this.child(self.render_user_menu_button(cx))
-                })
                 .into_any_element(),
         );
 
@@ -861,6 +876,7 @@ impl TitleBar {
         )
     }
 
+    #[allow(dead_code)]
     fn render_project_name(
         &self,
         name: Option<SharedString>,
@@ -942,6 +958,7 @@ impl TitleBar {
             .into_any_element()
     }
 
+    #[allow(dead_code)]
     fn render_recent_projects_popover(
         &self,
         display_name: String,
@@ -1286,45 +1303,115 @@ impl TitleBar {
         }
     }
 
+    fn render_command_center(
+        &self,
+        project_name: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let display_label: SharedString = if let Some(ref name) = project_name {
+            util::truncate_and_trailoff(name, MAX_PROJECT_NAME_LENGTH).into()
+        } else {
+            localization::localized_str!("Search files & commands").into()
+        };
+
+        h_flex()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                IconButton::new("title-bar-go-back", IconName::ArrowLeft)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(GoBack.boxed_clone(), cx);
+                    })
+                    .tooltip(|_window, cx| {
+                        Tooltip::for_action(localization::localized_str!("Go Back"), &GoBack, cx)
+                    }),
+            )
+            .child(
+                IconButton::new("title-bar-go-forward", IconName::ArrowRight)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(GoForward.boxed_clone(), cx);
+                    })
+                    .tooltip(|_window, cx| {
+                        Tooltip::for_action(
+                            localization::localized_str!("Go Forward"),
+                            &GoForward,
+                            cx,
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .id("title-bar-command-center")
+                    .items_center()
+                    .justify_center()
+                    .gap_1p5()
+                    .w(px(360.))
+                    .max_w(px(480.))
+                    .h(px(22.))
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .bg(cx.theme().colors().element_background)
+                    .hover(|style| {
+                        style
+                            .bg(cx.theme().colors().element_hover)
+                            .border_color(cx.theme().colors().border)
+                    })
+                    .cursor_pointer()
+                    .child(
+                        Icon::new(IconName::MagnifyingGlass)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        Label::new(display_label)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(ToggleFileFinder::default().boxed_clone(), cx);
+                    })
+                    .tooltip(|_window, cx| {
+                        Tooltip::for_action(
+                            localization::localized_str!("Search files & commands"),
+                            &ToggleFileFinder::default(),
+                            cx,
+                        )
+                    }),
+            )
+    }
+
     fn render_dock_toggle_buttons(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (
-            left_open,
-            left_has_panels,
-            bottom_open,
-            bottom_has_panels,
-            right_open,
-            right_has_panels,
-        ) = self
+        let (bottom_open, bottom_has_panels) = self
             .workspace
             .upgrade()
             .map(|workspace| {
                 let ws = workspace.read(cx);
-                let left = ws.left_dock().read(cx);
                 let bottom = ws.bottom_dock().read(cx);
-                let right = ws.right_dock().read(cx);
-                (
-                    left.is_open(),
-                    left.has_displayable_panels(window, cx),
-                    bottom.is_open(),
-                    bottom.has_displayable_panels(window, cx),
-                    right.is_open(),
-                    right.has_displayable_panels(window, cx),
-                )
+                (bottom.is_open(), bottom.has_displayable_panels(window, cx))
             })
-            .unwrap_or((false, false, false, false, false, false));
+            .unwrap_or((false, false));
 
-        let dock_button = |id: &'static str,
-                           icon: IconName,
-                           is_open: bool,
-                           tooltip: &'static str,
-                           action: Box<dyn Action>| {
+        let action_button = |id: &'static str,
+                             icon: IconName,
+                             is_active: bool,
+                             tooltip: &'static str,
+                             action: Box<dyn Action>| {
             IconButton::new(id, icon)
-                .icon_size(IconSize::Small)
-                .toggle_state(is_open)
+                .icon_size(IconSize::Medium)
+                .toggle_state(is_active)
                 .on_click({
                     let action = action.boxed_clone();
                     move |_, window, cx| {
@@ -1337,21 +1424,8 @@ impl TitleBar {
         h_flex()
             .gap_0p5()
             .items_center()
-            .when(left_has_panels, |this| {
-                this.child(dock_button(
-                    "title-bar-toggle-left-dock",
-                    if left_open {
-                        IconName::ThreadsSidebarLeftOpen
-                    } else {
-                        IconName::ThreadsSidebarLeftClosed
-                    },
-                    left_open,
-                    localization::localized_str!("Toggle Left Dock"),
-                    ToggleLeftDock.boxed_clone(),
-                ))
-            })
             .when(bottom_has_panels, |this| {
-                this.child(dock_button(
+                this.child(action_button(
                     "title-bar-toggle-bottom-dock",
                     IconName::Terminal,
                     bottom_open,
@@ -1359,19 +1433,20 @@ impl TitleBar {
                     ToggleBottomDock.boxed_clone(),
                 ))
             })
-            .when(right_has_panels, |this| {
-                this.child(dock_button(
-                    "title-bar-toggle-right-dock",
-                    if right_open {
-                        IconName::ThreadsSidebarRightOpen
-                    } else {
-                        IconName::ThreadsSidebarRightClosed
-                    },
-                    right_open,
-                    localization::localized_str!("Toggle Right Dock"),
-                    ToggleRightDock.boxed_clone(),
-                ))
-            })
+            .child(action_button(
+                "title-bar-open-settings",
+                IconName::Settings,
+                false,
+                localization::localized_str!("Settings"),
+                zed_actions::OpenSettings.boxed_clone(),
+            ))
+            .child(action_button(
+                "title-bar-open-extensions",
+                IconName::Blocks,
+                false,
+                localization::localized_str!("Extensions"),
+                zed_actions::Extensions::default().boxed_clone(),
+            ))
     }
 
     pub fn render_sign_in_button(&mut self, _: &mut Context<Self>) -> Button {
@@ -1394,6 +1469,7 @@ impl TitleBar {
             })
     }
 
+    #[allow(dead_code)]
     pub fn render_user_menu_button(&mut self, cx: &mut Context<Self>) -> impl Element {
         let show_update_button = self.update_version.read(cx).show_update_in_menu_bar();
 

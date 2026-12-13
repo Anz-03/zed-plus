@@ -452,7 +452,9 @@ impl GitRepository for FakeGitRepository {
         mode: ResetMode,
         _env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
-        self.with_state_async(true, move |state| {
+        let fs = self.fs.clone();
+        let workdir_path = self.dot_git_path.parent().unwrap().to_path_buf();
+        let hard_restore = self.with_state_async(true, move |state| {
             let pop_count = if commit == "HEAD~" || commit == "HEAD^" {
                 1
             } else if let Some(suffix) = commit.strip_prefix("HEAD~") {
@@ -481,19 +483,54 @@ impl GitRepository for FakeGitRepository {
             let snapshot = state.commit_history[target_index].clone();
             state.commit_history.truncate(target_index);
 
-            match mode {
+            let restore_files = match mode {
                 ResetMode::Soft => {
                     state.head_contents = snapshot.head_contents;
+                    None
                 }
                 ResetMode::Mixed => {
                     state.head_contents = snapshot.head_contents;
                     state.index_contents = state.head_contents.clone();
+                    None
                 }
-            }
+                ResetMode::Hard => {
+                    let old_paths: Vec<RepoPath> = state
+                        .head_contents
+                        .keys()
+                        .chain(state.index_contents.keys())
+                        .cloned()
+                        .collect();
+                    state.head_contents = snapshot.head_contents;
+                    state.index_contents = state.head_contents.clone();
+                    Some((old_paths, state.head_contents.clone()))
+                }
+            };
 
             state.refs.insert("HEAD".into(), snapshot.sha);
+            Ok(restore_files)
+        });
+        async move {
+            if let Some((old_paths, new_files)) = hard_restore.await? {
+                for old_path in old_paths {
+                    if !new_files.contains_key(&old_path) {
+                        let _ = fs
+                            .remove_file(
+                                &workdir_path.join(old_path.as_std_path()),
+                                RemoveOptions {
+                                    recursive: false,
+                                    ignore_if_not_exists: true,
+                                },
+                            )
+                            .await;
+                    }
+                }
+                for (path, content) in new_files {
+                    fs.write_file_internal(workdir_path.join(path.as_std_path()), content, false)?;
+                }
+            }
             Ok(())
-        })
+        }
+        .boxed()
     }
 
     fn checkout_files(

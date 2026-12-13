@@ -1,3 +1,4 @@
+use gpui::AnimationExt as _;
 use crate::focus_follows_mouse::FocusFollowsMouse as _;
 use crate::persistence::model::DockData;
 use crate::status_bar::HideStatusItem;
@@ -275,6 +276,7 @@ impl From<&dyn PanelHandle> for AnyView {
 pub struct Dock {
     position: DockPosition,
     panel_entries: Vec<PanelEntry>,
+    custom_panel_order: Vec<String>,
     workspace: WeakEntity<Workspace>,
     is_open: bool,
     active_panel_index: Option<usize>,
@@ -384,6 +386,31 @@ pub struct PanelButtons {
 }
 
 pub(crate) const PANEL_SIZE_STATE_KEY: &str = "dock_panel_size";
+pub(crate) const PANEL_ORDER_KEY: &str = "dock_panel_order";
+
+#[derive(Clone)]
+struct DraggedActivityBarPanel {
+    persistent_name: &'static str,
+    icon: ui::IconName,
+}
+
+impl Render for DraggedActivityBarPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_1p5()
+            .py_1()
+            .rounded_sm()
+            .bg(cx.theme().colors().elevated_surface_background)
+            .border_1()
+            .border_color(cx.theme().colors().border_focused)
+            .shadow_md()
+            .child(
+                Icon::new(self.icon)
+                    .size(IconSize::Medium)
+                    .color(Color::Accent),
+            )
+    }
+}
 
 fn panel_uses_flexible_width(
     position: DockPosition,
@@ -438,10 +465,12 @@ impl Dock {
                     dock.zoom_layer_open = is_zoomed;
                 }
             });
+            let custom_panel_order = Self::load_persisted_panel_order(position, cx);
             Self {
                 position,
                 workspace: workspace.downgrade(),
                 panel_entries: Default::default(),
+                custom_panel_order,
                 active_panel_index: None,
                 is_open: false,
                 focus_handle: focus_handle.clone(),
@@ -793,7 +822,16 @@ impl Dock {
         {
             *active_index += 1;
         }
-        let size_state = panel.read(cx).initial_size_state(window, cx);
+        let mut size_state = panel.read(cx).initial_size_state(window, cx);
+        if self.should_resize_all_panels(cx) && size_state.size.is_none() {
+            let shared_size = self
+                .active_panel_entry()
+                .and_then(|entry| entry.size_state.size)
+                .or_else(|| self.panel_entries.iter().find_map(|entry| entry.size_state.size));
+            if let Some(shared_size) = shared_size {
+                size_state.size = Some(shared_size);
+            }
+        }
 
         self.panel_entries.insert(
             index,
@@ -939,11 +977,30 @@ impl Dock {
         cx: &mut Context<Self>,
     ) {
         if Some(panel_ix) != self.active_panel_index {
+            let shared_size = if self.should_resize_all_panels(cx) {
+                self.active_panel_entry()
+                    .map(|entry| {
+                        entry
+                            .size_state
+                            .size
+                            .unwrap_or_else(|| entry.panel.default_size(window, cx))
+                    })
+                    .or_else(|| self.panel_entries.iter().find_map(|entry| entry.size_state.size))
+            } else {
+                None
+            };
+
             if let Some(active_panel) = self.active_panel_entry() {
                 active_panel.panel.set_active(false, window, cx);
             }
 
             self.active_panel_index = Some(panel_ix);
+            if let Some(shared_size) = shared_size
+                && let Some(entry) = self.panel_entries.get_mut(panel_ix)
+                && !panel_uses_flexible_width(self.position, entry.panel.as_ref(), window, cx)
+            {
+                entry.size_state.size = Some(shared_size);
+            }
             if let Some(active_panel) = self.active_panel_entry() {
                 active_panel.panel.set_active(true, window, cx);
             }
@@ -1038,17 +1095,26 @@ impl Dock {
         size_state: PanelSizeState,
         cx: &mut Context<Self>,
     ) -> bool {
+        let mut updated = false;
         if let Some(entry) = self
             .panel_entries
             .iter_mut()
             .find(|entry| entry.panel.panel_id() == panel.panel_id())
         {
             entry.size_state = size_state;
-            cx.notify();
-            true
-        } else {
-            false
+            updated = true;
         }
+        if updated && self.should_resize_all_panels(cx) && size_state.size.is_some() {
+            for entry in &mut self.panel_entries {
+                if entry.size_state.size.is_none() {
+                    entry.size_state.size = size_state.size;
+                }
+            }
+        }
+        if updated {
+            cx.notify();
+        }
+        updated
     }
 
     pub fn toggle_panel_flexible_size(
@@ -1179,8 +1245,9 @@ impl Dock {
         };
         let mut size_states_to_persist = Vec::new();
         for entry in &mut self.panel_entries {
-            if panel_uses_flexible_width(self.position, entry.panel.as_ref(), window, cx)
-                == active_panel_uses_flexible_width
+            if !active_panel_uses_flexible_width
+                || panel_uses_flexible_width(self.position, entry.panel.as_ref(), window, cx)
+                    == active_panel_uses_flexible_width
             {
                 size_states_to_persist.push(resize_panel_entry(
                     self.position,
@@ -1265,12 +1332,22 @@ impl Dock {
     }
 }
 
+fn dock_position_storage_key(position: DockPosition) -> &'static str {
+    match position {
+        DockPosition::Left => "left",
+        DockPosition::Bottom => "bottom",
+        DockPosition::Right => "right",
+    }
+}
+
 fn top_activity_bar_order(name: &str) -> u8 {
     match name {
         "Project Panel" => 0,
-        "GitPanel" => 1,
-        "Outline Panel" => 2,
-        _ => 3,
+        "Search Panel" => 1,
+        "GitPanel" => 2,
+        "DebugPanel" => 3,
+        "Outline Panel" => 4,
+        _ => 5,
     }
 }
 
@@ -1376,6 +1453,67 @@ fn build_panel_context_menu(
 }
 
 impl Dock {
+    fn load_persisted_panel_order(position: DockPosition, cx: &App) -> Vec<String> {
+        let kvp = KeyValueStore::global(cx);
+        let scope = kvp.scoped(PANEL_ORDER_KEY);
+        scope
+            .read(dock_position_storage_key(position))
+            .log_err()
+            .flatten()
+            .and_then(|json| serde_json::from_str::<Vec<String>>(&json).log_err())
+            .unwrap_or_default()
+    }
+
+    fn activity_bar_sort_key(&self, name: &str, fallback_index: usize) -> (usize, u8, usize) {
+        if let Some(custom_idx) = self.custom_panel_order.iter().position(|n| n == name) {
+            (custom_idx, 0, fallback_index)
+        } else {
+            (usize::MAX, top_activity_bar_order(name), fallback_index)
+        }
+    }
+
+    fn reorder_activity_bar_panel(
+        &mut self,
+        source_name: &'static str,
+        target_name: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if source_name == target_name {
+            return;
+        }
+
+        let mut ordered: Vec<(usize, String)> = self
+            .panel_entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (i, entry.panel.persistent_name().to_string()))
+            .collect();
+        ordered.sort_by_key(|(i, name)| self.activity_bar_sort_key(name, *i));
+
+        let mut names: Vec<String> = ordered.into_iter().map(|(_, name)| name).collect();
+        let Some(source_idx) = names.iter().position(|n| n == source_name) else {
+            return;
+        };
+        let Some(target_idx) = names.iter().position(|n| n == target_name) else {
+            return;
+        };
+
+        let moved = names.remove(source_idx);
+        names.insert(target_idx, moved);
+
+        self.custom_panel_order = names.clone();
+        let position_key = dock_position_storage_key(self.position);
+        let kvp = KeyValueStore::global(cx);
+        cx.background_spawn(async move {
+            if let Ok(json) = serde_json::to_string(&names) {
+                let scope = kvp.scoped(PANEL_ORDER_KEY);
+                scope.write(position_key.to_string(), json).await.log_err();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn render_top_activity_bar(
         &self,
         window: &mut Window,
@@ -1387,14 +1525,19 @@ impl Dock {
         let dock_entity = cx.entity();
         let workspace = self.workspace.clone();
 
+        let has_search_panel = self
+            .panel_entries
+            .iter()
+            .any(|entry| entry.panel.persistent_name() == "Search Panel");
+
         let mut ordered_entries: Vec<(usize, &PanelEntry)> =
             self.panel_entries.iter().enumerate().collect();
         ordered_entries.sort_by_key(|(i, entry)| {
-            (top_activity_bar_order(entry.panel.persistent_name()), *i)
+            self.activity_bar_sort_key(entry.panel.persistent_name(), *i)
         });
 
         let mut buttons: Vec<AnyElement> = Vec::new();
-        let mut search_inserted = false;
+        let mut search_inserted = has_search_panel;
         let make_search_button = || {
             div()
                 .id("top-activity-btn-project-search")
@@ -1412,7 +1555,7 @@ impl Dock {
                         .hover(|s| s.bg(cx.theme().colors().element_hover))
                         .child(
                             Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Small)
+                                .size(IconSize::Medium)
                                 .color(Color::Muted),
                         ),
                 )
@@ -1452,6 +1595,7 @@ impl Dock {
             let supports_flexible = panel.supports_flexible_size(cx);
             let currently_flexible = panel.has_flexible_size(window, cx);
             let dock_for_menu = dock_entity.clone();
+            let dock_for_drop = dock_entity.clone();
             let workspace_for_menu = workspace.clone();
 
             let is_active_button = Some(i) == active_index && is_open;
@@ -1512,21 +1656,74 @@ impl Dock {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .when(is_active_button, |this| {
-                                this.border_b_2()
-                                    .border_color(cx.theme().colors().border_focused)
+                            .on_drag(
+                                DraggedActivityBarPanel {
+                                    persistent_name: name,
+                                    icon,
+                                },
+                                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                            )
+                            .drag_over::<DraggedActivityBarPanel>(move |style, dragged, _, cx| {
+                                if dragged.persistent_name != name {
+                                    style
+                                        .bg(cx.theme().colors().drop_target_background)
+                                        .border_l_2()
+                                        .border_color(cx.theme().colors().drop_target_border)
+                                } else {
+                                    style
+                                }
+                            })
+                            .on_drop({
+                                let dock_for_drop = dock_for_drop.clone();
+                                move |dragged: &DraggedActivityBarPanel, _window, cx| {
+                                    dock_for_drop.update(cx, |dock, cx| {
+                                        dock.reorder_activity_bar_panel(
+                                            dragged.persistent_name,
+                                            name,
+                                            cx,
+                                        );
+                                    });
+                                }
                             })
                             .child(
                                 div()
                                     .p_1()
                                     .rounded_sm()
-                                    .hover(|s| s.bg(cx.theme().colors().element_hover))
+                                    .when(!is_active_button, |this| {
+                                        this.hover(|s| s.bg(cx.theme().colors().element_hover))
+                                    })
                                     .child(
                                         Icon::new(icon)
-                                            .size(IconSize::Small)
+                                            .size(IconSize::Medium)
                                             .color(icon_color),
                                     ),
                             )
+                            .when(is_active_button, |this| {
+                                let accent = cx.theme().colors().border_focused;
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(2.))
+                                        .child(
+                                            div()
+                                                .size_full()
+                                                .bg(accent)
+                                                .with_animation(
+                                                    SharedString::from(format!(
+                                                        "activity-bar-indicator-{name}"
+                                                    )),
+                                                    gpui::Animation::new(
+                                                        std::time::Duration::from_millis(100),
+                                                    )
+                                                    .with_easing(gpui::ease_out_quint()),
+                                                    |el, delta| el.opacity(0.2 + 0.8 * delta),
+                                                ),
+                                        ),
+                                )
+                            })
                             .when_some(count, |this, count| {
                                 this.child(CountBadge::new(count))
                             })

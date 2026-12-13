@@ -249,7 +249,15 @@ impl RenderOnce for Icon {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.color(cx);
         let svg = match self.source {
-            IconSource::Embedded(path) => svg().path(path),
+            IconSource::Embedded(path) => {
+                if path.starts_with("icons/seti/") {
+                    return img(gpui::ImageSource::Resource(gpui::Resource::Embedded(path)))
+                        .size(self.size)
+                        .flex_none()
+                        .into_any_element();
+                }
+                svg().path(path)
+            }
             IconSource::ExternalSvg(path) => svg().external_path(path),
             IconSource::External(path) => {
                 return img(path)

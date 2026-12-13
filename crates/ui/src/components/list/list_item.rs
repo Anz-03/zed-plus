@@ -52,6 +52,7 @@ pub struct ListItem {
     on_secondary_mouse_down: Option<Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>>,
     children: SmallVec<[AnyElement; 2]>,
     selectable: bool,
+    menu_item: bool,
     always_show_disclosure_icon: bool,
     outlined: bool,
     rounded: bool,
@@ -88,6 +89,7 @@ impl ListItem {
             tooltip: None,
             children: SmallVec::new(),
             selectable: true,
+            menu_item: false,
             always_show_disclosure_icon: false,
             outlined: false,
             rounded: false,
@@ -161,6 +163,11 @@ impl ListItem {
 
     pub fn selectable(mut self, has_hover: bool) -> Self {
         self.selectable = has_hover;
+        self
+    }
+
+    pub fn menu_item(mut self, menu_item: bool) -> Self {
+        self.menu_item = menu_item;
         self
     }
 
@@ -377,11 +384,31 @@ impl RenderOnce for ListItem {
                             }
                         })
                         .when(self.selectable && !self.disabled, |this| {
-                            this.hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-                                .active(|style| style.bg(cx.theme().colors().ghost_element_active))
-                                .when(self.selected, |this| {
-                                    this.bg(cx.theme().colors().ghost_element_selected)
-                                })
+                            if self.menu_item {
+                                let is_dark = cx.theme().appearance() == theme::Appearance::Dark;
+                                let pill_bg = if is_dark {
+                                    gpui::rgb(0x0a84ff)
+                                } else {
+                                    gpui::rgb(0x007aff)
+                                };
+                                let pill_active = gpui::rgb(0x0066d6);
+                                this.rounded_md()
+                                    .hover(move |style| style.bg(pill_bg).text_color(gpui::white()))
+                                    .active(move |style| {
+                                        style.bg(pill_active).text_color(gpui::white())
+                                    })
+                                    .when(self.selected, |this| {
+                                        this.bg(pill_bg).text_color(gpui::white())
+                                    })
+                            } else {
+                                this.hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+                                    .active(|style| {
+                                        style.bg(cx.theme().colors().ghost_element_active)
+                                    })
+                                    .when(self.selected, |this| {
+                                        this.bg(cx.theme().colors().ghost_element_selected)
+                                    })
+                            }
                         })
                     })
                     .when_some(

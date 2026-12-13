@@ -1078,6 +1078,11 @@ impl RemoteClient {
         &self.connection_options
     }
 
+    pub fn ssh_transport_args(&self) -> Option<(Vec<String>, Vec<String>)> {
+        self.connection()
+            .and_then(|connection| connection.ssh_transport_args())
+    }
+
     pub fn connection(&self) -> Option<Arc<dyn RemoteConnection>> {
         if let State::Connected {
             remote_connection, ..
@@ -1572,6 +1577,9 @@ pub trait RemoteConnection: Send + Sync {
         &self,
         forwards: Vec<(u16, String, u16)>,
     ) -> Result<CommandTemplate>;
+    fn ssh_transport_args(&self) -> Option<(Vec<String>, Vec<String>)> {
+        None
+    }
     fn connection_options(&self) -> RemoteConnectionOptions;
     fn path_style(&self) -> PathStyle;
     /// The remote platform (OS and architecture), detected during connection setup.
