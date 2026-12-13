@@ -415,6 +415,8 @@ fn run_tar_upload(
         }
 
         let mut tar_cmd = util::command::new_std_command("tar");
+        #[cfg(target_os = "macos")]
+        tar_cmd.env("COPYFILE_DISABLE", "1");
         tar_cmd.arg("-czf").arg("-").arg("-C").arg(&parent);
         for name in &names {
             tar_cmd.arg(name);

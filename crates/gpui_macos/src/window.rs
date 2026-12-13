@@ -9,7 +9,8 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
-    ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent, Keystroke,
+    ExternalPaths, FileDragPromise, FileDropEvent, ForegroundExecutor, FrameRequestSource,
+    KeyDownEvent, Keystroke,
     Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput,
     PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
@@ -50,8 +51,8 @@ use objc2_app_kit::{
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
-    NSArray, NSInteger, NSNotFound, NSOperatingSystemVersion, NSPoint, NSProcessInfo, NSRect,
-    NSSize, NSString, NSUInteger, NSURL,
+    NSArray, NSError, NSInteger, NSNotFound, NSOperatingSystemVersion, NSPoint, NSProcessInfo,
+    NSRect, NSSize, NSString, NSUInteger, NSURL,
 };
 use objc2_uniform_type_identifiers::{UTType, UTTypeData, UTTypeFolder};
 use parking_lot::Mutex;
@@ -59,15 +60,15 @@ use raw_window_handle as rwh;
 use smallvec::SmallVec;
 use std::{
     cell::Cell,
-    ffi::{CStr, CString, c_void},
+    ffi::{CStr, CString, OsStr, c_void},
     mem,
     ops::Range,
     os::unix::ffi::OsStrExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::{self, NonNull},
     rc::{Rc, Weak},
     sync::{
-        Arc, Once,
+        Arc, Once, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -76,8 +77,10 @@ use std::{
 mod native_views;
 
 const WINDOW_STATE_IVAR: &CStr = c"windowState";
+const FILE_PROMISE_STATE_IVAR: &CStr = c"filePromiseState";
 
 static RESTORES_WORKSPACE_AT_LAUNCH_DEFAULT: Once = Once::new();
+static FILE_PROMISE_OPERATION_QUEUE: OnceLock<usize> = OnceLock::new();
 
 static mut WINDOW_CLASS: *const AnyClass = ptr::null();
 static mut PANEL_CLASS: *const AnyClass = ptr::null();
@@ -85,6 +88,7 @@ static mut VIEW_CLASS: *const AnyClass = ptr::null();
 static mut BLURRED_VIEW_CLASS: *const AnyClass = ptr::null();
 static mut WINDOW_STATE_ARCHIVER_DELEGATE_CLASS: *const AnyClass = ptr::null();
 static mut WINDOW_STATE_UNARCHIVER_CLASS: *const AnyClass = ptr::null();
+static mut FILE_PROMISE_PROVIDER_CLASS: *const AnyClass = ptr::null();
 
 // WindowLevel const value ref: https://docs.rs/core-graphics2/0.4.1/src/core_graphics2/window_level.rs.html
 #[allow(non_upper_case_globals)]
@@ -307,6 +311,145 @@ unsafe fn build_classes() {
             );
             decl.register()
         };
+        FILE_PROMISE_PROVIDER_CLASS = {
+            let mut decl =
+                ClassBuilder::new(c"GPUIFilePromiseProvider", class!(NSFilePromiseProvider))
+                    .unwrap();
+            decl.add_ivar::<*mut c_void>(FILE_PROMISE_STATE_IVAR);
+            decl.add_method(
+                sel!(dealloc),
+                file_promise_provider_dealloc as extern "C" fn(_, Sel),
+            );
+            decl.add_method(
+                sel!(filePromiseProvider:fileNameForType:),
+                file_promise_file_name_for_type
+                    as extern "C" fn(_, Sel, *mut AnyObject, *mut AnyObject) -> *mut AnyObject,
+            );
+            decl.add_method(
+                sel!(operationQueueForFilePromiseProvider:),
+                file_promise_operation_queue
+                    as extern "C" fn(_, Sel, *mut AnyObject) -> *mut AnyObject,
+            );
+            decl.add_method(
+                sel!(filePromiseProvider:writePromiseToURL:completionHandler:),
+                file_promise_write_to_url
+                    as extern "C" fn(
+                        _,
+                        Sel,
+                        *mut AnyObject,
+                        *mut AnyObject,
+                        *const block2::DynBlock<dyn Fn(*mut NSError)>,
+                    ),
+            );
+            if let Some(protocol) = AnyProtocol::get(c"NSFilePromiseProviderDelegate") {
+                decl.add_protocol(protocol);
+            }
+            decl.register()
+        };
+    }
+}
+
+extern "C" fn file_promise_provider_dealloc(this: &AnyObject, _sel: Sel) {
+    unsafe {
+        if let Some(ivar) = this.class().instance_variable(FILE_PROMISE_STATE_IVAR) {
+            let raw = *ivar.load::<*mut c_void>(this);
+            *ivar.load_ptr::<*mut c_void>(this) = ptr::null_mut();
+            if !raw.is_null() {
+                drop(Box::from_raw(raw as *mut FileDragPromise));
+            }
+        }
+        let _: () = msg_send![super(this, class!(NSFilePromiseProvider)), dealloc];
+    }
+}
+
+extern "C" fn file_promise_file_name_for_type(
+    this: &AnyObject,
+    _sel: Sel,
+    _provider: *mut AnyObject,
+    _file_type: *mut AnyObject,
+) -> *mut AnyObject {
+    unsafe {
+        let name = this
+            .class()
+            .instance_variable(FILE_PROMISE_STATE_IVAR)
+            .and_then(|ivar| {
+                let raw = *ivar.load::<*mut c_void>(this);
+                (!raw.is_null()).then(|| &*(raw as *const FileDragPromise))
+            })
+            .map(|promise| promise.name.as_str())
+            .unwrap_or("file");
+        Retained::autorelease_return(NSString::from_str(name)).cast()
+    }
+}
+
+extern "C" fn file_promise_operation_queue(
+    _this: &AnyObject,
+    _sel: Sel,
+    _provider: *mut AnyObject,
+) -> *mut AnyObject {
+    let ptr = *FILE_PROMISE_OPERATION_QUEUE.get_or_init(|| unsafe {
+        let queue: *mut AnyObject = msg_send![class!(NSOperationQueue), new];
+        let _: () = msg_send![queue, setMaxConcurrentOperationCount: 4isize];
+        queue as usize
+    });
+    ptr as *mut AnyObject
+}
+
+extern "C" fn file_promise_write_to_url(
+    this: &AnyObject,
+    _sel: Sel,
+    _provider: *mut AnyObject,
+    url: *mut AnyObject,
+    completion_handler: *const block2::DynBlock<dyn Fn(*mut NSError)>,
+) {
+    unsafe {
+        let promise = this
+            .class()
+            .instance_variable(FILE_PROMISE_STATE_IVAR)
+            .and_then(|ivar| {
+                let raw = *ivar.load::<*mut c_void>(this);
+                (!raw.is_null()).then(|| (*(raw as *const FileDragPromise)).clone())
+            });
+
+        let result: Result<()> = (|| {
+            let Some(promise) = promise else {
+                anyhow::bail!("missing file promise state");
+            };
+            if url.is_null() {
+                anyhow::bail!("destination URL is null");
+            }
+            let fs_rep: *const std::ffi::c_char = msg_send![url, fileSystemRepresentation];
+            if fs_rep.is_null() {
+                anyhow::bail!("destination URL has no file system representation");
+            }
+            let dest_path = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(fs_rep).to_bytes()));
+            (promise.write)(dest_path)
+        })();
+
+        if completion_handler.is_null() {
+            return;
+        }
+        match result {
+            Ok(()) => (*completion_handler).call((ptr::null_mut(),)),
+            Err(err) => {
+                log::error!("file promise write failed: {err:#}");
+                let domain = NSString::from_str("dev.zed.Zed.FilePromise");
+                let desc_key = NSString::from_str("NSLocalizedDescription");
+                let desc_val = NSString::from_str(&err.to_string());
+                let user_info: *mut AnyObject = msg_send![
+                    class!(NSDictionary),
+                    dictionaryWithObject: &*desc_val,
+                    forKey: &*desc_key
+                ];
+                let ns_error: *mut NSError = msg_send![
+                    class!(NSError),
+                    errorWithDomain: &*domain,
+                    code: 1isize,
+                    userInfo: user_info
+                ];
+                (*completion_handler).call((ns_error,));
+            }
+        }
     }
 }
 
@@ -2418,9 +2561,12 @@ impl PlatformWindow for MacWindow {
     }
 
     fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
-        let ExternalDragPayload::Files(paths) = payload;
-        if paths.entries().is_empty() {
-            log::warn!("start_external_drag declined: no paths");
+        let is_empty = match payload {
+            ExternalDragPayload::Files(paths) => paths.entries().is_empty(),
+            ExternalDragPayload::FilePromises(promises) => promises.entries().is_empty(),
+        };
+        if is_empty {
+            log::warn!("start_external_drag declined: no items");
             return false;
         }
 
@@ -2454,36 +2600,8 @@ impl PlatformWindow for MacWindow {
                 NSSize::new(32., 32.),
             );
 
-            for (path, is_directory) in paths.entries() {
-                // Preserve non-UTF-8 paths
-                let Ok(path_bytes) = CString::new(path.as_os_str().as_bytes()) else {
-                    log::warn!("start_external_drag skipped path containing an interior nul byte");
-                    continue;
-                };
-
-                let path_bytes = NonNull::new_unchecked(path_bytes.as_ptr().cast_mut());
-                let url = NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
-                    path_bytes,
-                    *is_directory,
-                    None,
-                );
-
-                let pasteboard_writer = ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*url);
-                let item = NSDraggingItem::initWithPasteboardWriter(
-                    NSDraggingItem::alloc(),
-                    pasteboard_writer,
-                );
-
-                // Resolve drag images lazily via `imageComponentsProvider` (Apple's
-                // recommendation for large item counts), and by file *type* rather than
-                // `iconForFile:`, which can synchronously hit LaunchServices, network
-                // mounts, or iCloud for every selected path and beachball drag startup.
-                let is_directory = *is_directory;
-                let extension = path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .map(String::from);
-                let provider = RcBlock::new(move || {
+            let make_icon_provider = |is_directory: bool, extension: Option<String>| {
+                RcBlock::new(move || {
                     let component = NSDraggingImageComponent::draggingImageComponentWithKey(
                         NSDraggingImageComponentIconKey,
                     );
@@ -2504,10 +2622,101 @@ impl PlatformWindow for MacWindow {
                     component.setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(32., 32.)));
                     let components = NSArray::from_slice(&[&*component]);
                     NonNull::new_unchecked(Retained::autorelease_return(components))
-                });
-                item.setDraggingFrame(frame);
-                item.setImageComponentsProvider(Some(&provider));
-                let _: () = msg_send![dragging_items, addObject: Retained::as_ptr(&item)];
+                })
+            };
+
+            match payload {
+                ExternalDragPayload::Files(paths) => {
+                    for (path, is_directory) in paths.entries() {
+                        // Preserve non-UTF-8 paths
+                        let Ok(path_bytes) = CString::new(path.as_os_str().as_bytes()) else {
+                            log::warn!(
+                                "start_external_drag skipped path containing an interior nul byte"
+                            );
+                            continue;
+                        };
+
+                        let path_bytes = NonNull::new_unchecked(path_bytes.as_ptr().cast_mut());
+                        let url =
+                            NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
+                                path_bytes,
+                                *is_directory,
+                                None,
+                            );
+
+                        let pasteboard_writer =
+                            ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*url);
+                        let item = NSDraggingItem::initWithPasteboardWriter(
+                            NSDraggingItem::alloc(),
+                            pasteboard_writer,
+                        );
+
+                        // Resolve drag images lazily via `imageComponentsProvider` (Apple's
+                        // recommendation for large item counts), and by file *type* rather than
+                        // `iconForFile:`, which can synchronously hit LaunchServices, network
+                        // mounts, or iCloud for every selected path and beachball drag startup.
+                        let extension = path
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .map(String::from);
+                        let provider = make_icon_provider(*is_directory, extension);
+                        item.setDraggingFrame(frame);
+                        item.setImageComponentsProvider(Some(&provider));
+                        let _: () = msg_send![dragging_items, addObject: Retained::as_ptr(&item)];
+                    }
+                }
+                ExternalDragPayload::FilePromises(promises) => {
+                    for promise in promises.entries() {
+                        let extension = Path::new(&promise.name)
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .map(String::from);
+                        let content_type = if promise.is_directory {
+                            UTTypeFolder.retain()
+                        } else {
+                            extension
+                                .as_ref()
+                                .and_then(|extension| {
+                                    UTType::typeWithFilenameExtension(&NSString::from_str(
+                                        extension,
+                                    ))
+                                })
+                                .unwrap_or_else(|| UTTypeData.retain())
+                        };
+                        let file_type = content_type.identifier();
+
+                        let promise_provider: *mut AnyObject =
+                            msg_send![FILE_PROMISE_PROVIDER_CLASS, alloc];
+                        let promise_provider: *mut AnyObject = msg_send![
+                            promise_provider,
+                            initWithFileType: &*file_type,
+                            delegate: promise_provider
+                        ];
+                        if promise_provider.is_null() {
+                            continue;
+                        }
+                        let ivar = (*promise_provider)
+                            .class()
+                            .instance_variable(FILE_PROMISE_STATE_IVAR)
+                            .expect("GPUI file promise state ivar");
+                        *ivar.load_ptr::<*mut c_void>(&*promise_provider) =
+                            Box::into_raw(Box::new(promise.clone())) as *mut c_void;
+
+                        let item_raw: *mut NSDraggingItem =
+                            msg_send![class!(NSDraggingItem), alloc];
+                        let item_raw: *mut NSDraggingItem =
+                            msg_send![item_raw, initWithPasteboardWriter: promise_provider];
+                        let _: () = msg_send![promise_provider, release];
+                        let Some(item) = Retained::from_raw(item_raw) else {
+                            continue;
+                        };
+
+                        let icon_provider = make_icon_provider(promise.is_directory, extension);
+                        item.setDraggingFrame(frame);
+                        item.setImageComponentsProvider(Some(&icon_provider));
+                        let _: () = msg_send![dragging_items, addObject: Retained::as_ptr(&item)];
+                    }
+                }
             }
 
             let count: NSUInteger = msg_send![dragging_items, count];

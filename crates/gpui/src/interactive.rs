@@ -3,7 +3,7 @@ use crate::{
     Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
 };
 use smallvec::SmallVec;
-use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf};
+use std::{any::Any, fmt, fmt::Debug, ops::Deref, path::PathBuf, sync::Arc};
 
 /// An event from a platform input source.
 pub trait InputEvent: Sealed + 'static {
@@ -723,10 +723,12 @@ impl ExternalPaths {
 
 /// Data offered to the platform when an internal drag leaves the window and is
 /// promoted to a native drag session.
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum ExternalDragPayload {
     /// Real on-disk paths, handed to the platform as an outbound file drag.
     Files(FileDragPaths),
+    /// Deferred file promises materialized on demand when dropped onto an external target.
+    FilePromises(FileDragPromises),
 }
 
 /// Paths handed to the platform for a native file drag. Directory metadata is
@@ -742,6 +744,46 @@ impl FileDragPaths {
 
     /// The dragged paths, each paired with whether it is a directory.
     pub fn entries(&self) -> &[(PathBuf, bool)] {
+        &self.0
+    }
+}
+
+/// Blocking callback invoked on a background thread to materialize a promised file or directory
+/// at the destination path chosen by the external drop target.
+pub type FileDragPromiseWriter = Arc<dyn Fn(PathBuf) -> anyhow::Result<()> + Send + Sync>;
+
+/// A single promised file or directory handed to the platform for a deferred outbound file drag.
+#[derive(Clone)]
+pub struct FileDragPromise {
+    /// Suggested base filename or directory name.
+    pub name: String,
+    /// Whether the promised item is a directory.
+    pub is_directory: bool,
+    /// Callback that writes the promised item to the target path.
+    pub write: FileDragPromiseWriter,
+}
+
+impl fmt::Debug for FileDragPromise {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileDragPromise")
+            .field("name", &self.name)
+            .field("is_directory", &self.is_directory)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Promised files handed to the platform for a deferred native file drag (e.g. remote SSH files).
+#[derive(Debug, Clone, Default)]
+pub struct FileDragPromises(SmallVec<[FileDragPromise; 2]>);
+
+impl FileDragPromises {
+    /// Creates a native file-promise payload.
+    pub fn new(entries: impl IntoIterator<Item = FileDragPromise>) -> Self {
+        Self(entries.into_iter().collect())
+    }
+
+    /// The promised entries.
+    pub fn entries(&self) -> &[FileDragPromise] {
         &self.0
     }
 }

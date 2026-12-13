@@ -21,7 +21,8 @@ use gpui::{
     Action, Anchor, AnyElement, App, AsyncWindowContext, Bounds,
     ClipboardEntry as GpuiClipboardEntry, ClipboardItem, Context, CursorStyle, DismissEvent, Div,
     DragMoveEvent, Entity, EventEmitter, ExternalDragPayload, ExternalPaths, FileDragPaths,
-    FileDropEvent, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, KeyContext,
+    FileDragPromise, FileDragPromises, FileDropEvent, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement, KeyContext,
     ListHorizontalSizingBehavior, ListSizingBehavior, Modifiers, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseExitEvent, ParentElement, PathPromptOptions, Pixels, Point,
     PromptLevel, Render, ScrollStrategy, Stateful, Styled, Subscription, Task,
@@ -6253,6 +6254,435 @@ impl ProjectPanel {
         Self::file_drag_paths_for_selections(&self.project, entries, cx)
     }
 
+    fn external_drag_payload_for_dragged_selection(
+        &self,
+        selections: &DraggedSelection,
+        cx: &App,
+    ) -> Option<ExternalDragPayload> {
+        if let Some(paths) = self.external_paths_for_dragged_selection(selections, cx) {
+            return Some(ExternalDragPayload::Files(paths));
+        }
+
+        use futures::StreamExt as _;
+        use project::remote_transfer::{
+            HighSpeedTransferSpec, TransferCancelHandle, TransferItemMeta, TransferProgress,
+            download_via_high_speed_channel, format_bytes, format_speed, should_use_fast_channel,
+            threshold_bytes_from_mb,
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static DRAG_PROMISE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+        enum DragPromiseUiEvent {
+            StartProgress {
+                notif_id: String,
+                label: String,
+                cancel: TransferCancelHandle,
+                progress_rx: futures::channel::mpsc::UnboundedReceiver<TransferProgress>,
+            },
+            ShowToast {
+                notif_id: String,
+                message: String,
+                auto_dismiss: bool,
+            },
+            DownloadRpc {
+                files: Vec<(WorktreeId, Arc<RelPath>, PathBuf)>,
+                dest_path: PathBuf,
+                is_directory: bool,
+                reply: std::sync::mpsc::Sender<anyhow::Result<()>>,
+            },
+        }
+
+        let resolved_selections = selections
+            .items()
+            .map(|selection| SelectedEntry {
+                worktree_id: selection.worktree_id,
+                entry_id: self.resolve_entry(selection.entry_id),
+            })
+            .collect::<BTreeSet<SelectedEntry>>();
+        let entries = self.disjoint_entries(resolved_selections, cx);
+
+        let project_ref = self.project.read(cx);
+        let threshold_bytes =
+            threshold_bytes_from_mb(RemoteTransferSettings::get_global(cx).fast_threshold_mb);
+        let ssh_transport = project_ref
+            .remote_client()
+            .and_then(|rc| rc.read(cx).ssh_transport_args());
+
+        struct RemoteDragItem {
+            name: String,
+            is_directory: bool,
+            remote_abs: String,
+            size_bytes: u64,
+            rpc_files: Vec<(WorktreeId, Arc<RelPath>, PathBuf)>,
+        }
+
+        let mut items = Vec::new();
+        for selected in entries {
+            let Some(worktree) = project_ref.worktree_for_id(selected.worktree_id, cx) else {
+                continue;
+            };
+            let worktree = worktree.read(cx);
+            if worktree.is_local() {
+                continue;
+            }
+            let Some(entry) = worktree.entry_for_id(selected.entry_id) else {
+                continue;
+            };
+            let name = entry
+                .path
+                .file_name()
+                .map(str::to_string)
+                .unwrap_or_else(|| worktree.root_name_str().to_string());
+            if name.is_empty() {
+                continue;
+            }
+            let root_abs = worktree.abs_path().to_string_lossy().into_owned();
+            let remote_abs = if entry.path.is_empty() {
+                root_abs
+            } else {
+                format!(
+                    "{}/{}",
+                    root_abs.trim_end_matches('/'),
+                    entry.path.as_unix_str()
+                )
+            };
+
+            let mut rpc_files = Vec::new();
+            let mut size_bytes = 0u64;
+            if entry.is_file() {
+                size_bytes = entry.size;
+                rpc_files.push((selected.worktree_id, entry.path.clone(), PathBuf::new()));
+            } else if entry.is_dir() {
+                let base_path = entry.path.clone();
+                let mut traversal = worktree.traverse_from_path(true, true, true, &entry.path);
+                while let Some(child_entry) = traversal.entry() {
+                    if !child_entry.path.starts_with(&base_path) {
+                        break;
+                    }
+                    if child_entry.is_file() {
+                        size_bytes = size_bytes.saturating_add(child_entry.size);
+                        if let Ok(rel) = child_entry.path.strip_prefix(&base_path) {
+                            rpc_files.push((
+                                selected.worktree_id,
+                                child_entry.path.clone(),
+                                PathBuf::from(rel.as_unix_str()),
+                            ));
+                        }
+                    }
+                    traversal.advance();
+                }
+            }
+
+            items.push(RemoteDragItem {
+                name,
+                is_directory: entry.is_dir(),
+                remote_abs,
+                size_bytes,
+                rpc_files,
+            });
+        }
+
+        if items.is_empty() {
+            return None;
+        }
+
+        let (ui_tx, mut ui_rx) = futures::channel::mpsc::unbounded::<DragPromiseUiEvent>();
+        let workspace = self.workspace.clone();
+        let project_entity = self.project.downgrade();
+        let fs = self.fs.clone();
+
+        cx.spawn(async move |cx| {
+            while let Some(event) = ui_rx.next().await {
+                match event {
+                    DragPromiseUiEvent::StartProgress {
+                        notif_id,
+                        label,
+                        cancel,
+                        mut progress_rx,
+                    } => {
+                        let ws = workspace.clone();
+                        let notification_id =
+                            workspace::notifications::NotificationId::Named(notif_id.into());
+                        let cancel_initial = cancel.clone();
+                        let label_initial = label.clone();
+                        let notif_initial = notification_id.clone();
+                        ws.update(cx, |workspace, cx| {
+                            let msg = format_downloading_message(&label_initial, "0%");
+                            workspace.show_toast(
+                                workspace::Toast::new(notif_initial, msg).on_click(
+                                    localization::localized_str!("Cancel"),
+                                    move |_, _| cancel_initial.cancel(),
+                                ),
+                                cx,
+                            );
+                        })
+                        .ok();
+
+                        cx.spawn(async move |cx| {
+                            while let Some(progress) = progress_rx.next().await {
+                                let mut detail_parts = Vec::new();
+                                if progress.total_bytes > 0 {
+                                    detail_parts.push(format!(
+                                        "{} / {}",
+                                        format_bytes(progress.transferred_bytes),
+                                        format_bytes(progress.total_bytes)
+                                    ));
+                                } else {
+                                    detail_parts.push(format_bytes(progress.transferred_bytes));
+                                }
+                                if let Some(pct) = progress.percentage {
+                                    detail_parts.push(format!("{pct}%"));
+                                }
+                                if progress.speed_bytes_per_sec > 0.0 {
+                                    detail_parts.push(format_speed(progress.speed_bytes_per_sec));
+                                }
+                                let detail = detail_parts.join(" · ");
+                                let msg = format_downloading_message(&label, &detail);
+                                let cancel_btn = cancel.clone();
+                                let notif = notification_id.clone();
+                                ws.update(cx, |workspace, cx| {
+                                    workspace.show_toast(
+                                        workspace::Toast::new(notif, msg).on_click(
+                                            localization::localized_str!("Cancel"),
+                                            move |_, _| cancel_btn.cancel(),
+                                        ),
+                                        cx,
+                                    );
+                                })
+                                .ok();
+                            }
+                        })
+                        .detach();
+                    }
+                    DragPromiseUiEvent::ShowToast {
+                        notif_id,
+                        message,
+                        auto_dismiss,
+                    } => {
+                        let notification_id =
+                            workspace::notifications::NotificationId::Named(notif_id.into());
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                let mut toast =
+                                    workspace::Toast::new(notification_id, message);
+                                if auto_dismiss {
+                                    toast = toast.autohide();
+                                }
+                                workspace.show_toast(toast, cx);
+                            })
+                            .ok();
+                    }
+                    DragPromiseUiEvent::DownloadRpc {
+                        files,
+                        dest_path,
+                        is_directory,
+                        reply,
+                    } => {
+                        let project_entity = project_entity.clone();
+                        let fs = fs.clone();
+                        cx.spawn(async move |cx| {
+                            let result: anyhow::Result<()> = async {
+                                if is_directory {
+                                    fs.create_dir(&dest_path).await?;
+                                }
+                                for (worktree_id, rel_path, relative_local) in files {
+                                    let target_path = if is_directory {
+                                        dest_path.join(&relative_local)
+                                    } else {
+                                        dest_path.clone()
+                                    };
+                                    if let Some(parent) = target_path.parent() {
+                                        fs.create_dir(parent).await?;
+                                    }
+                                    let task = project_entity.update(cx, |project, cx| {
+                                        project.download_file(
+                                            worktree_id,
+                                            rel_path,
+                                            target_path,
+                                            cx,
+                                        )
+                                    })?;
+                                    task.await?;
+                                }
+                                Ok(())
+                            }
+                            .await;
+                            let _ = reply.send(result);
+                        })
+                        .detach();
+                    }
+                }
+            }
+        })
+        .detach();
+
+        let promises = items.into_iter().map(|item| {
+            let name = item.name;
+            let is_directory = item.is_directory;
+            let remote_abs = item.remote_abs;
+            let size_bytes = item.size_bytes;
+            let rpc_files = item.rpc_files;
+            let ssh_transport = ssh_transport.clone();
+            let ui_tx = ui_tx.clone();
+            let use_fast_rpc = should_use_fast_channel(
+                &[TransferItemMeta {
+                    is_dir: is_directory,
+                    size_bytes,
+                }],
+                threshold_bytes,
+            ) || ssh_transport.is_none();
+
+            let expected_name = name.clone();
+            FileDragPromise {
+                name,
+                is_directory,
+                write: Arc::new(move |dest_path: PathBuf| -> anyhow::Result<()> {
+                    let seq = DRAG_PROMISE_SEQ.fetch_add(1, Ordering::Relaxed);
+                    let notif_id = format!("remote-drag-download-{seq}");
+
+                    if !use_fast_rpc
+                        && let Some((ssh_options, ssh_dest)) = ssh_transport.clone()
+                    {
+                        let dest_parent = dest_path
+                            .parent()
+                            .ok_or_else(|| anyhow::anyhow!("invalid drop destination"))?;
+                        std::fs::create_dir_all(dest_parent)?;
+
+                        let staging_dir = dest_parent.join(format!(
+                            ".zed-drag-download-{}-{seq}",
+                            std::process::id()
+                        ));
+                        std::fs::create_dir_all(&staging_dir)?;
+
+                        let cancel_handle = TransferCancelHandle::new();
+                        let (progress_tx, progress_rx) = futures::channel::mpsc::unbounded();
+                        let _ = ui_tx.unbounded_send(DragPromiseUiEvent::StartProgress {
+                            notif_id: notif_id.clone(),
+                            label: expected_name.clone(),
+                            cancel: cancel_handle.clone(),
+                            progress_rx,
+                        });
+
+                        let spec = HighSpeedTransferSpec {
+                            ssh_options,
+                            ssh_dest,
+                            total_bytes: size_bytes,
+                        };
+                        let download_result = download_via_high_speed_channel(
+                            &spec,
+                            std::slice::from_ref(&remote_abs),
+                            &staging_dir,
+                            &cancel_handle,
+                            &progress_tx,
+                        );
+                        drop(progress_tx);
+
+                        match download_result {
+                            Ok(_) => {
+                                let staged_item = staging_dir.join(&expected_name);
+                                let move_res = (|| -> anyhow::Result<()> {
+                                    if !staged_item.exists() {
+                                        anyhow::bail!(
+                                            "downloaded item not found at {}",
+                                            staged_item.display()
+                                        );
+                                    }
+                                    if dest_path.exists() && is_directory {
+                                        let _ = std::fs::remove_dir(&dest_path);
+                                    }
+                                    std::fs::rename(&staged_item, &dest_path)?;
+                                    Ok(())
+                                })();
+                                let _ = std::fs::remove_dir_all(&staging_dir);
+                                match move_res {
+                                    Ok(()) => {
+                                        let _ = ui_tx.unbounded_send(
+                                            DragPromiseUiEvent::ShowToast {
+                                                notif_id,
+                                                message: localization::format_message(
+                                                    "Downloaded {} to {}",
+                                                    &[
+                                                        ("0", expected_name.clone()),
+                                                        (
+                                                            "1",
+                                                            dest_parent
+                                                                .display()
+                                                                .to_string(),
+                                                        ),
+                                                    ],
+                                                ),
+                                                auto_dismiss: true,
+                                            },
+                                        );
+                                        Ok(())
+                                    }
+                                    Err(err) => {
+                                        let _ = ui_tx.unbounded_send(
+                                            DragPromiseUiEvent::ShowToast {
+                                                notif_id,
+                                                message: format!("Download failed: {err}"),
+                                                auto_dismiss: false,
+                                            },
+                                        );
+                                        Err(err)
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let _ = std::fs::remove_dir_all(&staging_dir);
+                                let msg = if cancel_handle.is_cancelled() {
+                                    localization::localized_str!("Transfer cancelled").to_string()
+                                } else {
+                                    format!("Download failed: {err}")
+                                };
+                                let _ = ui_tx.unbounded_send(DragPromiseUiEvent::ShowToast {
+                                    notif_id,
+                                    message: msg,
+                                    auto_dismiss: cancel_handle.is_cancelled(),
+                                });
+                                Err(err)
+                            }
+                        }
+                    } else {
+                        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+                        ui_tx
+                            .unbounded_send(DragPromiseUiEvent::DownloadRpc {
+                                files: rpc_files.clone(),
+                                dest_path: dest_path.clone(),
+                                is_directory,
+                                reply: reply_tx,
+                            })
+                            .map_err(|_| anyhow::anyhow!("UI channel closed"))?;
+                        let res = reply_rx
+                            .recv()
+                            .map_err(|_| anyhow::anyhow!("download task cancelled"))??;
+                        let dest_parent_str = dest_path
+                            .parent()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default();
+                        let _ = ui_tx.unbounded_send(DragPromiseUiEvent::ShowToast {
+                            notif_id,
+                            message: localization::format_message(
+                                "Downloaded {} to {}",
+                                &[
+                                    ("0", expected_name.clone()),
+                                    ("1", dest_parent_str),
+                                ],
+                            ),
+                            auto_dismiss: true,
+                        });
+                        Ok(res)
+                    }
+                }),
+            }
+        });
+
+        Some(ExternalDragPayload::FilePromises(FileDragPromises::new(
+            promises,
+        )))
+    }
+
     fn drag_onto(
         &mut self,
         selections: &DraggedSelection,
@@ -7490,8 +7920,7 @@ impl ProjectPanel {
                         move |selection: &DraggedSelection, _window, cx| {
                             project_panel
                                 .read(cx)
-                                .external_paths_for_dragged_selection(selection, cx)
-                                .map(ExternalDragPayload::Files)
+                                .external_drag_payload_for_dragged_selection(selection, cx)
                         }
                     })
                     .on_drop(cx.listener(

@@ -273,6 +273,11 @@ impl Registry {
 }
 
 fn substitute_template_args(template: &str, args: &[(&'static str, String)]) -> String {
+    if let Ok(segments) = parse_source_format(template)
+        && let Some(rendered) = render_segments(&segments, args)
+    {
+        return rendered;
+    }
     let mut output = template.to_owned();
     for (key, value) in args {
         let placeholder = format!("{{{key}}}");
