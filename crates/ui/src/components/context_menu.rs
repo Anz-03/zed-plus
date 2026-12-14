@@ -2179,11 +2179,21 @@ impl ContextMenu {
                                     .action_context
                                     .as_ref()
                                     .map(|focus| KeyBinding::for_action_in(&**action, focus, cx))
-                                    .unwrap_or_else(|| KeyBinding::for_action(&**action, cx));
+                                    .unwrap_or_else(|| KeyBinding::for_action(&**action, cx))
+                                    .disabled(*disabled)
+                                    .when(is_active_descendant && !*disabled, |b| {
+                                        b.color(Color::Custom(gpui::white()))
+                                    })
+                                    .when(!*disabled, |b| {
+                                        b.group_hover_color(
+                                            "label_container",
+                                            Color::Custom(gpui::white()),
+                                        )
+                                    });
 
                                 div()
                                     .ml_4()
-                                    .child(binding.disabled(*disabled))
+                                    .child(binding)
                                     .when(*disabled && documentation_aside.is_some(), |parent| {
                                         parent.invisible()
                                     })

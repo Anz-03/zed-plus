@@ -136,6 +136,7 @@ jobs:
 
           strip -x "${ZEDPLUS_APP}/Contents/MacOS/zed" "${ZEDPLUS_APP}/Contents/MacOS/cli"
 
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName Zed+" "${ZEDPLUS_APP}/Contents/Info.plist" || /usr/libexec/PlistBuddy -c "Add :CFBundleName string Zed+" "${ZEDPLUS_APP}/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Zed+" "${ZEDPLUS_APP}/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.github.anz-03.ZedPlus" "${ZEDPLUS_APP}/Contents/Info.plist"
 

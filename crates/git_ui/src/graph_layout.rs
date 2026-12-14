@@ -9,8 +9,13 @@ pub(crate) const COMPACT_LANE_WIDTH: Pixels = px(12.0);
 pub(crate) const COMPACT_LEFT_PADDING: Pixels = px(8.0);
 pub(crate) const COMPACT_CIRCLE_RADIUS: Pixels = px(3.5);
 pub(crate) const COMPACT_LINE_WIDTH: Pixels = px(1.5);
-pub(crate) const COMPACT_ROW_HEIGHT: Pixels = px(26.0);
+pub(crate) const COMPACT_ROW_HEIGHT: Pixels = px(22.0);
 pub(crate) const MAX_COMPACT_LANES: usize = 5;
+
+pub(crate) fn compact_graph_width(num_lanes: usize) -> Pixels {
+    let lanes = num_lanes.clamp(1, MAX_COMPACT_LANES);
+    COMPACT_LEFT_PADDING + COMPACT_LANE_WIDTH * lanes as f32
+}
 
 pub(crate) fn accent_colors_count(accents: &AccentColors) -> usize {
     accents.0.len()
@@ -308,6 +313,50 @@ impl GraphData {
         self.next_color = BranchColor(0);
         self.max_commit_count = AllCommitCount::NotLoaded;
         self.max_lanes = 0;
+    }
+
+    pub(crate) fn visible_max_lanes(&self, range: Range<usize>) -> usize {
+        if range.is_empty() || self.commits.is_empty() {
+            return 1;
+        }
+        let start = range.start.min(self.commits.len());
+        let end = range.end.min(self.commits.len());
+        let mut max_lane = 0usize;
+
+        for commit in &self.commits[start..end] {
+            max_lane = max_lane.max(commit.lane);
+        }
+
+        for line in &self.lines {
+            if line.full_interval.end < start || line.full_interval.start >= end {
+                continue;
+            }
+            let mut prev_row = line.full_interval.start;
+            let mut prev_col = line.child_column;
+            for segment in &line.segments {
+                match segment {
+                    CommitLineSegment::Straight { to_row } => {
+                        if *to_row >= start && prev_row < end {
+                            max_lane = max_lane.max(prev_col);
+                        }
+                        prev_row = *to_row;
+                    }
+                    CommitLineSegment::Curve {
+                        to_column,
+                        on_row,
+                        ..
+                    } => {
+                        if *on_row >= start && prev_row < end {
+                            max_lane = max_lane.max(prev_col).max(*to_column);
+                        }
+                        prev_row = *on_row;
+                        prev_col = *to_column;
+                    }
+                }
+            }
+        }
+
+        (max_lane + 1).clamp(1, MAX_COMPACT_LANES)
     }
 
     pub(crate) fn first_empty_lane_idx(&mut self) -> ActiveLaneIdx {
@@ -777,5 +826,43 @@ pub(crate) fn paint_compact_graph_row(
         } else {
             fill_circle(commit_x, center_y, COMPACT_CIRCLE_RADIUS, node_color, window);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_commit(lane: usize) -> Rc<CommitEntry> {
+        Rc::new(CommitEntry {
+            data: Arc::new(InitialGraphCommitData {
+                sha: Oid::from_bytes(&[lane as u8; 20]).unwrap(),
+                parents: SmallVec::new(),
+                ref_names: Vec::new(),
+            }),
+            lane,
+            color_idx: 0,
+        })
+    }
+
+    #[test]
+    fn test_compact_row_height_matches_vscode_22px() {
+        assert_eq!(COMPACT_ROW_HEIGHT, px(22.0));
+        assert!(compact_graph_width(1) <= px(20.0));
+    }
+
+    #[test]
+    fn test_visible_max_lanes_adapts_to_window() {
+        let mut graph = GraphData::new(4);
+        graph.max_lanes = 5;
+        for _ in 0..10 {
+            graph.commits.push(dummy_commit(0));
+        }
+        for _ in 10..15 {
+            graph.commits.push(dummy_commit(4));
+        }
+        assert_eq!(graph.visible_max_lanes(0..10), 1);
+        assert_eq!(graph.visible_max_lanes(8..12), 5);
+        assert!(compact_graph_width(graph.visible_max_lanes(0..10)) <= px(20.0));
     }
 }

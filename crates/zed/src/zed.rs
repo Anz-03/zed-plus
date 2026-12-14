@@ -633,7 +633,11 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|cx| git_ui::GitRemoteStatusBarItem::new(workspace, cx));
         let merge_conflict_indicator =
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
+        let notification_center = cx.new(|cx| {
+            workspace::notifications::NotificationCenterButton::new(workspace_handle.downgrade(), cx)
+        });
         workspace.status_bar().update(cx, |status_bar, cx| {
+            status_bar.add_right_item(notification_center, window, cx);
             status_bar.add_left_item(git_remote_status_bar, window, cx);
             if workspace::WorkspaceSettings::get_global(cx).panel_buttons_location
                 == settings::PanelButtonsLocation::Bottom

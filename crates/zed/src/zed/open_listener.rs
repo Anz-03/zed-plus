@@ -518,30 +518,10 @@ pub async fn open_paths_with_positions(
         .await?;
 
     for parsed_ws in &parsed_code_workspaces {
-        if let Some(settings_json) = &parsed_ws.settings_json {
-            let settings_json = settings_json.clone();
-            let _ = multi_workspace.update(cx, |multi_workspace, _window, cx| {
-                let project = multi_workspace.workspace().read(cx).project().clone();
-                let worktree_ids: Vec<_> = project
-                    .read(cx)
-                    .visible_worktrees(cx)
-                    .map(|wt| wt.read(cx).id())
-                    .collect();
-                gpui::BorrowAppContext::update_global::<settings::SettingsStore, _>(
-                    cx,
-                    |store, cx| {
-                    for wt_id in worktree_ids {
-                        let _ = store.set_local_settings(
-                            wt_id,
-                            settings::LocalSettingsPath::InWorktree(util::rel_path::RelPath::empty().into()),
-                            settings::LocalSettingsKind::Settings,
-                            Some(&settings_json),
-                            cx,
-                        );
-                    }
-                });
-            });
-        }
+        let _ = multi_workspace.update(cx, |multi_workspace, _window, cx| {
+            let project = multi_workspace.workspace().read(cx).project().clone();
+            project::project_settings::apply_vscode_workspace_config(&project, parsed_ws, cx);
+        });
     }
 
     if diff_all && !diff_paths.is_empty() {

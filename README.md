@@ -1,59 +1,54 @@
-# Zed+ (Unofficial Community Fork of Zed)
+# Zed+ (`zed-plus`) — Unofficial Enhanced Fork of Zed with Seamless VS Code Migration
 
-> **Notice:** This is an unofficial personal/community fork of [Zed](https://github.com/zed-industries/zed) (based on stable release `v1.32.0`, modified 2026-12), not affiliated with or endorsed by Zed Industries, Inc. Licensed under **GPL-3.0-or-later** (see [`LICENSE-GPL`](./LICENSE-GPL) and [`LICENSE-APACHE`](./LICENSE-APACHE)).
->
-> **Key Modifications & Credits:**
-> - **Multi-Repository & Nested `.gitignore` Git Panel**: Ported from [`@jadsonbr/zed`](https://github.com/jadsonbr/zed) (`feat/multi-repository-git-panel`, Discussion #52191), with added `file_scan_exclusions` protection, clean-repo default collapse, and simultaneous multi-repo History expansion.
-> - **WebRTC / LiveKit Stripped (macOS)**: Replaced with built-in mock client and no-op echo canceller for smaller binaries and zero WebRTC dependency.
-> - **Universal Runtime Localization (`zh-CN` & 14 locales)**: Integrated via [`LI-NA/zed-i18n`](https://github.com/LI-NA/zed-i18n).
+> **Notice:** **Zed+** ([`Anz-03/zed-plus`](https://github.com/Anz-03/zed-plus)) is an unofficial community fork of [Zed](https://github.com/zed-industries/zed) (based on stable release `v1.32.0`), not affiliated with or endorsed by Zed Industries, Inc. Licensed under **GPL-3.0-or-later** (see [`LICENSE-GPL`](./LICENSE-GPL) and [`LICENSE-APACHE`](./LICENSE-APACHE)).
 
 ---
 
-# Zed
+## Why Zed+? (Seamless VS Code Migration + Native Speed)
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+Zed+ combines Zed's native GPU-accelerated Rust performance with **drop-in VS Code workflow & configuration compatibility**, so teams migrating from VS Code don't have to rewrite project configs or relearn their muscle memory:
 
-Welcome to Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+- **Drop-In `.code-workspace` & `.vscode/` Compatibility**:
+  - Open `.code-workspace` files directly (`folders`, `settings`, `tasks`, `launch`) — converts and persists workspace `.zed/` configs automatically, with full `${workspaceFolder}` / `${workspaceFolder:<name>}` expansion.
+  - Automatic `.vscode/settings.json` support with priority **`.zed/settings.json` > `.vscode/settings.json` > Zed user/default settings**, including **`clangd.path`**, **`clangd.arguments`**, **`clangd.fallbackFlags`**, editor formatting, and file exclusions (with one-time notification when `.vscode/settings.json` is active).
+  - Native `.vscode/tasks.json` and `.vscode/launch.json` conversion and hot-reload.
+- **VS Code-Parity Multi-Repository & Worktree Git Panel**:
+  - Multi-repository Source Control view with nested Git Worktree grouping, same-name repo disambiguation, 22px list density, section change badges, and adaptive mini GitGraph timeline.
+- **VS Code UI & Ergonomics**:
+  - Centered Command Center search bar & modal alignment, VS Code Light Modern / Codicons polish, Status Bar **Notification Center** (retaining toast & error history), and macOS Option-key shortcut / IME fixes.
+- **Universal Runtime Localization (`zh-CN` & 14 Locales)**:
+  - Integrated via [`LI-NA/zed-i18n`](https://github.com/LI-NA/zed-i18n).
+- **Lean macOS Binary (WebRTC / LiveKit Stripped)**:
+  - Replaced with built-in mock client and no-op echo canceller for smaller binaries and zero WebRTC dependency.
 
 ---
 
-### Installation
+## Installation (macOS Apple Silicon)
 
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
+Download the latest `Zed+-*-macos-arm64.zip` from [GitHub Releases](https://github.com/Anz-03/zed-plus/releases), unzip `Zed+.app`, and move it to `/Applications/`:
 
-Other platforms are not yet available:
+```zsh
+xattr -cr /Applications/Zed+.app
+open /Applications/Zed+.app
+```
 
-- Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
+---
 
-### Developing Zed
+## Building from Source
 
 - [Building Zed for macOS](./docs/src/development/macos.md)
 - [Building Zed for Linux](./docs/src/development/linux.md)
 - [Building Zed for Windows](./docs/src/development/windows.md)
 
-### Contributing
+```zsh
+cargo build --release -p zed --bin zed
+```
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
+---
 
-Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
+## Credits & Licensing
 
-### Licensing
-
-Zed source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
-
-License information for third party dependencies must be correctly provided for CI to pass.
-
-We use [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) to automatically comply with open source licenses. If CI is failing, check the following:
-
-- Is it showing a `no license specified` error for a crate you've created? If so, add `publish = false` under `[package]` in your crate's Cargo.toml.
-- Is the error `failed to satisfy license requirements` for a dependency? If so, first determine what license the project has and whether this system is sufficient to comply with this license's requirements. If you're unsure, ask a lawyer. Once you've verified that this system is acceptable add the license's SPDX identifier to the `accepted` array in `script/licenses/zed-licenses.toml`.
-- Is `cargo-about` unable to find the license for a dependency? If so, add a clarification field at the end of `script/licenses/zed-licenses.toml`, as specified in the [cargo-about book](https://embarkstudios.github.io/cargo-about/cli/generate/config.html#crate-configuration).
-
-## Sponsorship
-
-Zed is developed by **Zed Industries, Inc.**, a for-profit company.
-
-If you’d like to financially support the project, you can do so via GitHub Sponsors.
-Sponsorships go directly to Zed Industries and are used as general company revenue.
-There are no perks or entitlements associated with sponsorship.
+- **Upstream**: [Zed Industries (`zed-industries/zed`)](https://github.com/zed-industries/zed) (`v1.32.0`)
+- **Multi-Repository Git Panel**: Ported from [`@jadsonbr/zed`](https://github.com/jadsonbr/zed) (`feat/multi-repository-git-panel`, Discussion #52191)
+- **Localization**: [`LI-NA/zed-i18n`](https://github.com/LI-NA/zed-i18n)
+- **License**: **GPL-3.0-or-later**, with Apache-2.0 components where marked.

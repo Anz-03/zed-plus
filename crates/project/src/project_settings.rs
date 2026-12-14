@@ -10,7 +10,8 @@ use lsp::{DEFAULT_LSP_REQUEST_TIMEOUT_SECS, LanguageServerName};
 use paths::{
     EDITORCONFIG_NAME, debug_task_file_name, local_debug_file_relative_path,
     local_settings_file_relative_path, local_tasks_file_relative_path,
-    local_vscode_launch_file_relative_path, local_vscode_tasks_file_relative_path, task_file_name,
+    local_vscode_launch_file_relative_path, local_vscode_settings_file_relative_path,
+    local_vscode_tasks_file_relative_path, task_file_name,
 };
 use rpc::{
     AnyProtoClient, TypedEnvelope,
@@ -907,6 +908,7 @@ pub enum SettingsObserverEvent {
     LocalSettingsUpdated(Result<PathBuf, InvalidSettingsError>),
     LocalTasksUpdated(Result<PathBuf, InvalidSettingsError>),
     LocalDebugScenariosUpdated(Result<PathBuf, InvalidSettingsError>),
+    LocalVsCodeSettingsLoaded(PathBuf),
     GlobalTasksUpdated(Result<PathBuf, InvalidSettingsError>),
     GlobalDebugScenariosUpdated(Result<PathBuf, InvalidSettingsError>),
 }
@@ -1270,6 +1272,30 @@ impl SettingsObserver {
                     .unwrap()
                     .into();
                 (settings_dir, LocalSettingsKind::Settings)
+            } else if path.ends_with(local_vscode_settings_file_relative_path()) {
+                let settings_dir: Arc<RelPath> = path
+                    .ancestors()
+                    .nth(
+                        local_vscode_settings_file_relative_path()
+                            .components()
+                            .count(),
+                    )
+                    .unwrap()
+                    .into();
+                let zed_settings_abs = worktree
+                    .read(cx)
+                    .abs_path()
+                    .join(settings_dir.as_std_path())
+                    .join(local_settings_file_relative_path().as_std_path());
+                // Priority: .zed/settings.json > .vscode/settings.json > Zed defaults.
+                if zed_settings_abs.exists() {
+                    continue;
+                }
+                let vscode_settings_abs = worktree.read(cx).abs_path().join(path.as_std_path());
+                cx.emit(SettingsObserverEvent::LocalVsCodeSettingsLoaded(
+                    vscode_settings_abs,
+                ));
+                (settings_dir, LocalSettingsKind::Settings)
             } else if path.ends_with(local_tasks_file_relative_path()) {
                 let settings_dir = path
                     .ancestors()
@@ -1361,7 +1387,21 @@ impl SettingsObserver {
                                     "{abs_path:?} is not a file"
                                 );
                                 let content = fs.load(&abs_path).await?;
-                                if abs_path.ends_with(local_vscode_tasks_file_relative_path().as_std_path()) {
+                                if abs_path
+                                    .ends_with(local_vscode_settings_file_relative_path().as_std_path())
+                                {
+                                    let folder_abs = abs_path
+                                        .parent()
+                                        .and_then(|p| p.parent())
+                                        .unwrap_or_else(|| std::path::Path::new("."));
+                                    settings::vscode_workspace::convert_vscode_settings_str(
+                                        &content,
+                                        folder_abs,
+                                    )
+                                    .with_context(|| {
+                                        format!("converting VSCode settings, file {abs_path:?}")
+                                    })
+                                } else if abs_path.ends_with(local_vscode_tasks_file_relative_path().as_std_path()) {
                                     let vscode_tasks =
                                         parse_json_with_comments::<VsCodeTaskFile>(&content)
                                             .with_context(|| {
@@ -1730,4 +1770,107 @@ impl From<DapSettingsContent> for DapSettings {
 pub enum DapBinary {
     Default,
     Custom(String),
+}
+
+/// Applies parsed `.code-workspace` settings, tasks, and launch configurations
+/// to all visible worktrees of `project` in memory and persists missing `.zed/` files
+/// so opening individual folders directly later preserves the converted configuration.
+pub fn apply_vscode_workspace_config(
+    project: &Entity<crate::Project>,
+    parsed_ws: &settings::vscode_workspace::ParsedCodeWorkspace,
+    cx: &mut gpui::App,
+) {
+    let worktrees: Vec<_> = project
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|wt| {
+            let wt_ref = wt.read(cx);
+            (wt_ref.id(), wt_ref.abs_path().to_path_buf())
+        })
+        .collect();
+    if worktrees.is_empty() {
+        return;
+    }
+
+    let zed_tasks_json = parsed_ws.tasks_json.as_ref().and_then(|raw| {
+        let vscode_tasks = parse_json_with_comments::<VsCodeTaskFile>(raw)
+            .map_err(|err| {
+                log::warn!("Failed to parse .code-workspace tasks: {err:#}");
+                err
+            })
+            .ok()?;
+        let zed_tasks = TaskTemplates::try_from(vscode_tasks)
+            .map_err(|err| {
+                log::warn!("Failed to convert .code-workspace tasks: {err:#}");
+                err
+            })
+            .ok()?;
+        serde_json::to_string(&zed_tasks).ok()
+    });
+
+    let zed_debug_json = parsed_ws.launch_json.as_ref().and_then(|raw| {
+        let vscode_debug = parse_json_with_comments::<VsCodeDebugTaskFile>(raw)
+            .map_err(|err| {
+                log::warn!("Failed to parse .code-workspace launch: {err:#}");
+                err
+            })
+            .ok()?;
+        let zed_debug = DebugTaskFile::try_from(vscode_debug)
+            .map_err(|err| {
+                log::warn!("Failed to convert .code-workspace launch: {err:#}");
+                err
+            })
+            .ok()?;
+        serde_json::to_string(&zed_debug).ok()
+    });
+
+    let settings_json = parsed_ws.settings_json.clone();
+    let root_rel_path: Arc<util::rel_path::RelPath> = util::rel_path::RelPath::empty().into();
+
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        for (wt_id, wt_abs_path) in &worktrees {
+            let zed_dir = wt_abs_path.join(".zed");
+            let write_if_missing = |file_name: &str, json: &str| {
+                let target = zed_dir.join(file_name);
+                if !target.exists() {
+                    if let Err(err) = std::fs::create_dir_all(&zed_dir)
+                        .and_then(|()| std::fs::write(&target, json))
+                    {
+                        log::warn!("Failed to persist {}: {err:#}", target.display());
+                    }
+                }
+            };
+
+            if let Some(ref json) = settings_json {
+                let _ = store.set_local_settings(
+                    *wt_id,
+                    LocalSettingsPath::InWorktree(root_rel_path.clone()),
+                    LocalSettingsKind::Settings,
+                    Some(json),
+                    cx,
+                );
+                write_if_missing("settings.json", json);
+            }
+            if let Some(ref json) = zed_tasks_json {
+                let _ = store.set_local_settings(
+                    *wt_id,
+                    LocalSettingsPath::InWorktree(root_rel_path.clone()),
+                    LocalSettingsKind::Tasks,
+                    Some(json),
+                    cx,
+                );
+                write_if_missing("tasks.json", json);
+            }
+            if let Some(ref json) = zed_debug_json {
+                let _ = store.set_local_settings(
+                    *wt_id,
+                    LocalSettingsPath::InWorktree(root_rel_path.clone()),
+                    LocalSettingsKind::Debug,
+                    Some(json),
+                    cx,
+                );
+                write_if_missing("debug.json", json);
+            }
+        }
+    });
 }

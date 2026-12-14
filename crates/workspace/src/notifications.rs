@@ -142,6 +142,7 @@ impl Workspace {
     }
 
     pub fn show_error<E: WorkspaceError + 'static>(&mut self, err: E, cx: &mut Context<Self>) {
+        self.record_notification(err.primary_message(), true, cx);
         self.show_notification(NotificationId::unique::<E>(), cx, |cx| {
             cx.new(|cx| {
                 simple_message_notification::MessageNotification::from_workspace_error(err, cx)
@@ -161,6 +162,7 @@ impl Workspace {
     }
 
     pub fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
+        self.record_notification(toast.message.clone(), false, cx);
         self.dismiss_notification(&toast.id, cx);
         self.show_notification(toast.id.clone(), cx, |cx| {
             cx.new(|cx| {
@@ -1785,6 +1787,278 @@ where
         f: impl FnOnce(&anyhow::Error, &mut Window, &mut App) -> Option<String> + 'static,
     ) {
         self.prompt_err(msg, window, cx, f).detach();
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct NotificationHistoryEntry {
+    pub id: u64,
+    pub message: SharedString,
+    pub is_error: bool,
+}
+
+impl Workspace {
+    pub fn record_notification(
+        &mut self,
+        message: impl Into<SharedString>,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let message = message.into();
+        if message.is_empty() {
+            return;
+        }
+        let id = self.next_notification_history_id;
+        self.next_notification_history_id = self.next_notification_history_id.wrapping_add(1);
+        self.notification_history.insert(
+            0,
+            NotificationHistoryEntry {
+                id,
+                message,
+                is_error,
+            },
+        );
+        self.notification_history.truncate(50);
+        self.unread_notification_count = self.unread_notification_count.saturating_add(1);
+        cx.notify();
+    }
+
+    pub fn notification_history(&self) -> &[NotificationHistoryEntry] {
+        &self.notification_history
+    }
+
+    pub fn unread_notification_count(&self) -> usize {
+        self.unread_notification_count
+    }
+
+    pub fn mark_notifications_read(&mut self, cx: &mut Context<Self>) {
+        if self.unread_notification_count > 0 {
+            self.unread_notification_count = 0;
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_notification_history_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        let before = self.notification_history.len();
+        self.notification_history.retain(|entry| entry.id != id);
+        if self.notification_history.len() != before {
+            cx.notify();
+        }
+    }
+
+    pub fn clear_notification_history(&mut self, cx: &mut Context<Self>) {
+        if !self.notification_history.is_empty() || self.unread_notification_count > 0 {
+            self.notification_history.clear();
+            self.unread_notification_count = 0;
+            cx.notify();
+        }
+    }
+}
+
+pub struct NotificationCenterPopover {
+    workspace: WeakEntity<Workspace>,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<DismissEvent> for NotificationCenterPopover {}
+
+impl Focusable for NotificationCenterPopover {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for NotificationCenterPopover {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entries = self
+            .workspace
+            .read_with(cx, |workspace, _| workspace.notification_history().to_vec())
+            .unwrap_or_default();
+
+        v_flex()
+            .w(px(340.))
+            .max_h(px(360.))
+            .elevation_3(cx)
+            .bg(cx.theme().colors().elevated_surface_background)
+            .border_1()
+            .border_color(cx.theme().colors().border)
+            .rounded_md()
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_2p5()
+                    .py_1p5()
+                    .justify_between()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(
+                        Label::new(localization::localized_str!("Notifications"))
+                            .size(LabelSize::Small)
+                            .weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .when(!entries.is_empty(), |this| {
+                        let workspace = self.workspace.clone();
+                        this.child(
+                            IconButton::new("clear-all-notifications", IconName::Trash)
+                                .icon_size(IconSize::XSmall)
+                                .tooltip(Tooltip::text(localization::localized_str!(
+                                    "Clear All Notifications"
+                                )))
+                                .on_click(move |_, _, cx| {
+                                    let _ = workspace.update(cx, |ws, cx| {
+                                        ws.clear_notification_history(cx);
+                                    });
+                                }),
+                        )
+                    }),
+            )
+            .child(
+                v_flex()
+                    .id("notification-center-list")
+                    .w_full()
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .when(entries.is_empty(), |this| {
+                        this.child(
+                            h_flex().w_full().px_3().py_4().justify_center().child(
+                                Label::new(localization::localized_str!("No new notifications"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                        )
+                    })
+                    .children(entries.into_iter().map(|entry| {
+                        let workspace = self.workspace.clone();
+                        let entry_id = entry.id;
+                        h_flex()
+                            .id(("notification-history-item", entry_id))
+                            .w_full()
+                            .px_2p5()
+                            .py_1p5()
+                            .gap_2()
+                            .items_start()
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border_variant.opacity(0.5))
+                            .hover(|s| s.bg(cx.theme().colors().element_hover))
+                            .child(
+                                Icon::new(if entry.is_error {
+                                    IconName::XCircle
+                                } else {
+                                    IconName::Info
+                                })
+                                .size(IconSize::Small)
+                                .color(if entry.is_error {
+                                    Color::Error
+                                } else {
+                                    Color::Accent
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ui_sm(cx)
+                                    .child(entry.message),
+                            )
+                            .child(
+                                IconButton::new(("dismiss-notif", entry_id), IconName::Close)
+                                    .icon_size(IconSize::XSmall)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = workspace.update(cx, |ws, cx| {
+                                            ws.dismiss_notification_history_entry(entry_id, cx);
+                                        });
+                                    }),
+                            )
+                    })),
+            )
+    }
+}
+
+pub struct NotificationCenterButton {
+    workspace: WeakEntity<Workspace>,
+}
+
+impl NotificationCenterButton {
+    pub fn new(workspace: WeakEntity<Workspace>, _cx: &mut Context<Self>) -> Self {
+        Self { workspace }
+    }
+}
+
+impl crate::StatusItemView for NotificationCenterButton {
+    fn set_active_pane_item(
+        &mut self,
+        _active_pane_item: Option<&dyn crate::ItemHandle>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    fn hide_setting(&self, _cx: &App) -> Option<crate::HideStatusItem> {
+        None
+    }
+}
+
+impl Render for NotificationCenterButton {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (unread, total) = self
+            .workspace
+            .read_with(cx, |ws, _| {
+                (
+                    ws.unread_notification_count(),
+                    ws.notification_history().len(),
+                )
+            })
+            .unwrap_or((0, 0));
+
+        let workspace = self.workspace.clone();
+        ui::PopoverMenu::new("notification-center-popover")
+            .menu(move |_, cx| {
+                let _ = workspace.update(cx, |ws, cx| {
+                    ws.mark_notifications_read(cx);
+                });
+                let ws = workspace.clone();
+                Some(cx.new(|cx| NotificationCenterPopover {
+                    workspace: ws,
+                    focus_handle: cx.focus_handle(),
+                }))
+            })
+            .trigger_with_tooltip(
+                ui::ButtonLike::new("notification-center-trigger")
+                    .size(ButtonSize::Compact)
+                    .child(
+                        h_flex()
+                            .gap_0p5()
+                            .items_center()
+                            .child(
+                                Icon::new(if unread > 0 {
+                                    IconName::BellDot
+                                } else {
+                                    IconName::Bell
+                                })
+                                .size(IconSize::Small)
+                                .color(if unread > 0 {
+                                    Color::Accent
+                                } else {
+                                    Color::Muted
+                                }),
+                            )
+                            .when(unread > 0, |this| {
+                                this.child(
+                                    Label::new(unread.to_string())
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Accent),
+                                )
+                            }),
+                    ),
+                Tooltip::text(if total > 0 {
+                    format!("{} ({total})", localization::localized_str!("Notifications"))
+                } else {
+                    localization::localized_str!("No new notifications").to_string()
+                }),
+            )
+            .anchor(gpui::Anchor::BottomRight)
     }
 }
 

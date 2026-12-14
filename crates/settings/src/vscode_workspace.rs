@@ -174,6 +174,18 @@ pub fn parse_code_workspace_str(
     })
 }
 
+pub fn convert_vscode_settings_str(content: &str, workspace_folder: &Path) -> Result<String> {
+    let mut val: serde_json::Value = parse_json_with_comments(content)
+        .context("parsing .vscode/settings.json")?;
+    let default_folder = workspace_folder.to_string_lossy().into_owned();
+    let named_folders = HashMap::new();
+    expand_workspace_vars_in_value(&mut val, &default_folder, &named_folders);
+    let raw = serde_json::to_string(&val)?;
+    let vs = VsCodeSettings::from_str(&raw, crate::vscode_import::VsCodeSettingsSource::VsCode)?;
+    let content = vs.settings_content();
+    Ok(serde_json::to_string_pretty(&content)?)
+}
+
 pub fn parse_code_workspace_file(workspace_file: &Path) -> Result<ParsedCodeWorkspace> {
     let content = std::fs::read_to_string(workspace_file)
         .with_context(|| format!("reading VS Code workspace file {}", workspace_file.display()))?;

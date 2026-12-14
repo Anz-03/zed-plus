@@ -332,6 +332,7 @@ impl Render for TitleBar {
             h_flex()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .h_full()
                 .child(
                     h_flex()
@@ -409,6 +410,7 @@ impl Render for TitleBar {
             h_flex()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .justify_end()
                 .pr_1()
                 .child(
@@ -1387,6 +1389,8 @@ impl TitleBar {
                         )
                     }),
             )
+            // Balance the GoBack/GoForward buttons on the left so the search box sits centered.
+            .child(div().w(px(48.)).flex_shrink_0())
     }
 
     fn render_dock_toggle_buttons(

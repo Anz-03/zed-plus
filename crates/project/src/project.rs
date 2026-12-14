@@ -4054,6 +4054,18 @@ impl Project {
                 }),
                 Err(_) => {}
             },
+            SettingsObserverEvent::LocalVsCodeSettingsLoaded(path) => {
+                cx.emit(Event::Toast {
+                    notification_id: format!("vscode-settings-{}", path.display()).into(),
+                    link: None,
+                    message: format!(
+                        "Loaded VS Code workspace settings ({})",
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(".vscode/settings.json")
+                    ),
+                });
+            }
             SettingsObserverEvent::GlobalTasksUpdated(_)
             | SettingsObserverEvent::GlobalDebugScenariosUpdated(_) => {}
         }

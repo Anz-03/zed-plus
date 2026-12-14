@@ -54,6 +54,7 @@ pub struct KeyBinding {
     vim_mode: bool,
     /// Indicates whether the keybinding is currently disabled.
     disabled: bool,
+    hover_group_color: Option<(SharedString, Color)>,
 }
 
 /// Controls how a [`KeyBinding`] is presented.
@@ -134,6 +135,7 @@ impl KeyBinding {
             vim_mode: KeyBinding::is_vim_mode(cx),
             platform_style: PlatformStyle::platform(),
             disabled: false,
+            hover_group_color: None,
         }
     }
 
@@ -146,6 +148,7 @@ impl KeyBinding {
             vim_mode,
             platform_style: PlatformStyle::platform(),
             disabled: false,
+            hover_group_color: None,
         }
     }
 
@@ -177,6 +180,12 @@ impl KeyBinding {
     /// Disabled keybinds will be rendered in a dimmed state.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Sets the color used when the parent group is hovered.
+    pub fn group_hover_color(mut self, group: impl Into<SharedString>, color: Color) -> Self {
+        self.hover_group_color = Some((group.into(), color));
         self
     }
 
@@ -266,6 +275,10 @@ impl RenderOnce for KeyBinding {
                 })
             };
 
+            let hover_group_color = (!self.disabled)
+                .then(|| self.hover_group_color.clone())
+                .flatten();
+
             h_flex()
                 .debug_selector(|| {
                     format!(
@@ -285,6 +298,12 @@ impl RenderOnce for KeyBinding {
                         .when(self.style == KeyBindingStyle::Default, |this| this.py_0p5())
                         .rounded_xs()
                         .text_color(color.unwrap_or(Color::Muted).color(cx))
+                        .when_some(
+                            hover_group_color.clone(),
+                            |this, (group, hover_color)| {
+                                this.group_hover(group, |s| s.text_color(hover_color.color(cx)))
+                            },
+                        )
                         .children(render_keybinding_keystroke_with_style(
                             keystroke,
                             color,
@@ -292,6 +311,7 @@ impl RenderOnce for KeyBinding {
                             PlatformStyle::platform(),
                             self.vim_mode,
                             self.style,
+                            hover_group_color.clone(),
                         ))
                 }))
                 .into_any_element()
@@ -328,6 +348,7 @@ pub fn render_keybinding_keystroke(
         platform_style,
         vim_mode,
         KeyBindingStyle::Default,
+        None,
     )
 }
 
@@ -338,6 +359,7 @@ fn render_keybinding_keystroke_with_style(
     platform_style: PlatformStyle,
     vim_mode: bool,
     style: KeyBindingStyle,
+    hover_group_color: Option<(SharedString, Color)>,
 ) -> Vec<AnyElement> {
     let use_text = vim_mode
         || matches!(
@@ -354,7 +376,10 @@ fn render_keybinding_keystroke_with_style(
             vim_mode,
         );
         let element = match style {
-            KeyBindingStyle::Default => Key::new(text, color).size(size).into_any_element(),
+            KeyBindingStyle::Default => Key::new(text, color)
+                .size(size)
+                .group_hover_color(hover_group_color)
+                .into_any_element(),
             KeyBindingStyle::Label => LabelKey::new(text, color).size(size).into_any_element(),
         };
         vec![element]
@@ -367,6 +392,7 @@ fn render_keybinding_keystroke_with_style(
             size,
             true,
             style,
+            hover_group_color.clone(),
         )
         .collect::<Vec<_>>();
         if style == KeyBindingStyle::Label && !modifiers.is_empty() {
@@ -374,13 +400,20 @@ fn render_keybinding_keystroke_with_style(
         } else {
             elements.extend(modifiers);
         }
-        elements.push(render_key(
-            keystroke.key(),
-            color,
-            platform_style,
-            size,
-            style,
-        ));
+        let key_el = match style {
+            KeyBindingStyle::Default => Key::new(capitalize(&keystroke.key().to_string()), color)
+                .size(size)
+                .group_hover_color(hover_group_color)
+                .into_any_element(),
+            KeyBindingStyle::Label => render_key(
+                keystroke.key(),
+                color,
+                platform_style,
+                size,
+                style,
+            ),
+        };
+        elements.push(key_el);
         elements
     }
 }
@@ -423,6 +456,7 @@ pub fn render_modifiers(
         size,
         trailing_separator,
         KeyBindingStyle::Default,
+        None,
     )
 }
 
@@ -433,6 +467,7 @@ fn render_modifiers_with_style(
     size: Option<AbsoluteLength>,
     trailing_separator: bool,
     style: KeyBindingStyle,
+    hover_group_color: Option<(SharedString, Color)>,
 ) -> impl Iterator<Item = AnyElement> {
     #[derive(Clone)]
     enum KeyOrIcon {
@@ -520,10 +555,16 @@ fn render_modifiers_with_style(
         .flatten()
         .map(move |key_or_icon| match key_or_icon {
             KeyOrIcon::Key(key) => match style {
-                KeyBindingStyle::Default => Key::new(key, color).size(size).into_any_element(),
+                KeyBindingStyle::Default => Key::new(key, color)
+                    .size(size)
+                    .group_hover_color(hover_group_color.clone())
+                    .into_any_element(),
                 KeyBindingStyle::Label => LabelKey::new(key, color).size(size).into_any_element(),
             },
-            KeyOrIcon::Icon(icon) => KeyIcon::new(icon, color).size(size).into_any_element(),
+            KeyOrIcon::Icon(icon) => KeyIcon::new(icon, color)
+                .size(size)
+                .group_hover_color(hover_group_color.as_ref().map(|(_, c)| *c))
+                .into_any_element(),
             KeyOrIcon::Plus => match style {
                 KeyBindingStyle::Default => "+".into_any_element(),
                 KeyBindingStyle::Label => LabelKey::new("+", color).size(size).into_any_element(),
@@ -536,6 +577,7 @@ pub struct Key {
     key: SharedString,
     color: Option<Color>,
     size: Option<AbsoluteLength>,
+    hover_group_color: Option<(SharedString, Color)>,
 }
 
 impl RenderOnce for Key {
@@ -558,6 +600,9 @@ impl RenderOnce for Key {
             .text_size(size)
             .line_height(relative(1.))
             .text_color(self.color.unwrap_or(Color::Muted).color(cx))
+            .when_some(self.hover_group_color, |this, (group, hover_color)| {
+                this.group_hover(group, |s| s.text_color(hover_color.color(cx)))
+            })
             .child(self.key)
     }
 }
@@ -568,7 +613,13 @@ impl Key {
             key: key.into(),
             color,
             size: None,
+            hover_group_color: None,
         }
+    }
+
+    pub fn group_hover_color(mut self, group_color: Option<(SharedString, Color)>) -> Self {
+        self.hover_group_color = group_color;
+        self
     }
 
     pub fn size(mut self, size: impl Into<Option<AbsoluteLength>>) -> Self {
@@ -617,6 +668,7 @@ pub struct KeyIcon {
     icon: IconName,
     color: Option<Color>,
     size: Option<AbsoluteLength>,
+    hover_color: Option<Color>,
 }
 
 impl RenderOnce for KeyIcon {
@@ -626,6 +678,9 @@ impl RenderOnce for KeyIcon {
         Icon::new(self.icon)
             .size(IconSize::Custom(size.to_rems(window.rem_size())))
             .color(self.color.unwrap_or(Color::Muted))
+            .when_some(self.hover_color, |icon, hover_color| {
+                icon.group_hover_color(hover_color)
+            })
     }
 }
 
@@ -635,7 +690,13 @@ impl KeyIcon {
             icon,
             color,
             size: None,
+            hover_color: None,
         }
+    }
+
+    pub fn group_hover_color(mut self, color: Option<Color>) -> Self {
+        self.hover_color = color;
+        self
     }
 
     pub fn size(mut self, size: impl Into<Option<AbsoluteLength>>) -> Self {

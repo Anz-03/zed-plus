@@ -9289,17 +9289,6 @@ impl GitPanel {
             .head_commit
             .as_ref()
             .and_then(|c| c.sha.as_ref().parse().ok());
-        let num_lanes = graph_data
-            .as_ref()
-            .map(|g| {
-                g.max_lanes
-                    .clamp(1, crate::graph_layout::MAX_COMPACT_LANES)
-            })
-            .unwrap_or(1);
-        let graph_width = crate::graph_layout::COMPACT_LEFT_PADDING
-            + crate::graph_layout::COMPACT_LANE_WIDTH * num_lanes as f32
-            + px(4.0);
-
         let ahead_count = repository
             .read(cx)
             .branch
@@ -9323,6 +9312,12 @@ impl GitPanel {
                         let git_panel = cx.weak_entity();
                         let graph_data = graph_data;
                         move |range, _window, cx| {
+                            let visible_lanes = graph_data
+                                .as_ref()
+                                .map(|g| g.visible_max_lanes(range.clone()))
+                                .unwrap_or(1);
+                            let graph_width =
+                                crate::graph_layout::compact_graph_width(visible_lanes);
                             let date_style = GitPanelSettings::get_global(cx).date_style;
                             let visible_data: Vec<Option<Arc<CommitData>>> = repo_weak
                                 .update(cx, |repository, cx| {
@@ -9510,6 +9505,7 @@ impl GitPanel {
                                             h_flex()
                                                 .flex_1()
                                                 .min_w_0()
+                                                .overflow_hidden()
                                                 .gap_1()
                                                 .items_center()
                                                 .child(
@@ -9558,7 +9554,7 @@ impl GitPanel {
                                                                         .h(px(16.))
                                                                         .px_1p5()
                                                                         .gap_1()
-                                                                        .max_w(px(110.))
+                                                                        .max_w(px(62.))
                                                                         .rounded_full()
                                                                         .bg(bg_color)
                                                                         .items_center()
@@ -11658,9 +11654,14 @@ impl GitPanel {
         hidden
     }
 
-    fn sorted_repositories(&self, cx: &App) -> Vec<Entity<Repository>> {
-        use crate::multi_repo_manager::RepositorySortOrder;
-        let mut repositories = self
+    fn grouped_repositories(
+        &self,
+        cx: &App,
+    ) -> Vec<crate::multi_repo_manager::GroupedRepository<Entity<Repository>>> {
+        use crate::multi_repo_manager::{
+            GroupedRepository, RepoGroupMember, group_and_sort_repositories,
+        };
+        let repositories = self
             .project
             .read(cx)
             .repositories(cx)
@@ -11668,45 +11669,47 @@ impl GitPanel {
             .filter(|repo| !self.multi_repo_state.is_hidden(&Self::repository_key(repo.read(cx))))
             .cloned()
             .collect::<Vec<_>>();
-        let pin_dirty = self.multi_repo_state.pin_dirty_repositories;
-        let sort_order = self.multi_repo_state.sort_order;
-        repositories.sort_by(|left, right| {
-            let left = left.read(cx);
-            let right = right.read(cx);
-            if pin_dirty {
-                let left_dirty = left.status_summary().count > 0;
-                let right_dirty = right.status_summary().count > 0;
-                if left_dirty != right_dirty {
-                    return right_dirty.cmp(&left_dirty);
+        let members = repositories
+            .iter()
+            .enumerate()
+            .map(|(index, repo)| {
+                let state = repo.read(cx);
+                RepoGroupMember {
+                    index,
+                    common_dir: state.common_dir_abs_path.to_path_buf(),
+                    is_linked_worktree: state.is_linked_worktree(),
+                    is_dirty: state.status_summary().count > 0,
+                    head_commit_timestamp: state.head_commit.as_ref().map(|c| c.commit_timestamp),
+                    sort_name: state.display_name().to_string(),
+                    work_dir: state.work_directory_abs_path.to_path_buf(),
                 }
-            }
-            let primary = match sort_order {
-                RepositorySortOrder::RecentCommit => {
-                    let left_ts = left.head_commit.as_ref().map(|c| c.commit_timestamp);
-                    let right_ts = right.head_commit.as_ref().map(|c| c.commit_timestamp);
-                    right_ts.cmp(&left_ts)
-                }
-                RepositorySortOrder::NameAsc => left
-                    .display_name()
-                    .to_lowercase()
-                    .cmp(&right.display_name().to_lowercase()),
-                RepositorySortOrder::NameDesc => right
-                    .display_name()
-                    .to_lowercase()
-                    .cmp(&left.display_name().to_lowercase()),
-            };
-            primary
-                .then_with(|| {
-                    left.display_name()
-                        .to_lowercase()
-                        .cmp(&right.display_name().to_lowercase())
-                })
-                .then_with(|| {
-                    left.work_directory_abs_path
-                        .cmp(&right.work_directory_abs_path)
-                })
-        });
-        repositories
+            })
+            .collect();
+
+        group_and_sort_repositories(
+            members,
+            self.multi_repo_state.pin_dirty_repositories,
+            self.multi_repo_state.sort_order,
+        )
+        .into_iter()
+        .map(|group| GroupedRepository {
+            primary: repositories[group.primary].clone(),
+            linked_worktrees: group
+                .linked_worktrees
+                .into_iter()
+                .map(|idx| repositories[idx].clone())
+                .collect(),
+        })
+        .collect()
+    }
+
+    fn sorted_repositories(&self, cx: &App) -> Vec<Entity<Repository>> {
+        let mut flat = Vec::new();
+        for group in self.grouped_repositories(cx) {
+            flat.push(group.primary);
+            flat.extend(group.linked_worktrees);
+        }
+        flat
     }
 
     fn has_multiple_repositories(&self, cx: &App) -> bool {
@@ -12145,30 +12148,48 @@ impl GitPanel {
     fn render_repository_header(
         &self,
         repository: Entity<Repository>,
+        depth: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let disambiguated_names = if depth == 0 {
+            Some(self.project.read(cx).git_store().read(cx).display_names(cx))
+        } else {
+            None
+        };
         let repository_state = repository.read(cx);
         let repository_key = Self::repository_key(repository_state);
-        let display_name = SharedString::from(
-            repository_state
-                .display_name()
-                .trim_end_matches('/')
-                .to_owned(),
-        );
+        let is_linked_worktree = repository_state.is_linked_worktree();
+        let display_name = disambiguated_names
+            .as_ref()
+            .and_then(|names| names.get(&repository_state.id))
+            .map(|name| SharedString::from(name.trim_end_matches('/').to_owned()))
+            .unwrap_or_else(|| {
+                SharedString::from(
+                    repository_state
+                        .display_name()
+                        .trim_end_matches('/')
+                        .to_owned(),
+                )
+            });
         let summary = repository_state.status_summary();
         let has_changes = summary.count > 0;
         let branch = repository_state.branch.clone();
         let branch_name = branch
             .as_ref()
-            .map(|branch| SharedString::from(branch.name().to_owned()))
+            .map(|branch| branch.name().to_owned())
             .or_else(|| {
                 repository_state.head_commit.as_ref().map(|commit| {
                     let short_sha = commit.sha.chars().take(8).collect::<String>();
-                    SharedString::from(format!("detached at {short_sha}"))
+                    format!("detached at {short_sha}")
                 })
             })
-            .unwrap_or_else(|| SharedString::from("No branch"));
+            .unwrap_or_else(|| "No branch".to_owned());
+        let branch_label = SharedString::from(if has_changes {
+            format!("{branch_name}*")
+        } else {
+            branch_name
+        });
         let is_active = self
             .active_repository
             .as_ref()
@@ -12202,7 +12223,7 @@ impl GitPanel {
                 .trigger_with_tooltip(
                     Button::new(
                         format!("repository-branch-selector-button-{repository_key}"),
-                        branch_name,
+                        branch_label,
                     )
                     .style(ButtonStyle::Subtle)
                     .start_icon(
@@ -12217,14 +12238,18 @@ impl GitPanel {
                     Tooltip::for_action_title(localization::localized_str!("Switch Branch"), &zed_actions::git::Switch),
                 )
                 .anchor(Anchor::BottomLeft);
+        let row_hover_group: SharedString = format!("repo-header-group-{repository_key}").into();
         h_flex()
             .id(format!("repository-header-{repository_key}"))
+            .group(row_hover_group.clone())
             .flex_none()
             .w_full()
+            .h(self.list_item_height())
+            .overflow_hidden()
             .min_w_0()
             .px_2()
-            .py_1()
             .gap_1()
+            .items_center()
             .cursor_pointer()
             .border_l_2()
             .border_color(if is_active {
@@ -12253,22 +12278,29 @@ impl GitPanel {
                 }),
             )
             .child(
-                Icon::new(if is_expanded {
+                Icon::new(if is_linked_worktree {
+                    IconName::GitBranch
+                } else if is_expanded {
                     IconName::FolderOpen
                 } else {
                     IconName::Folder
                 })
                 .size(IconSize::Small)
-                .color(Color::Muted),
+                .color(if is_linked_worktree {
+                    Color::Accent
+                } else {
+                    Color::Muted
+                }),
             )
             .child(
                 div()
-                    .min_w_0()
+                    .min_w(px(44.))
                     .flex_1()
+                    .overflow_hidden()
                     .child(
                         Label::new(display_name)
                             .size(LabelSize::Small)
-                            .weight(gpui::FontWeight::MEDIUM)
+                            .weight(gpui::FontWeight::BOLD)
                             .truncate(),
                     ),
             )
@@ -12277,8 +12309,9 @@ impl GitPanel {
                     .id(format!(
                         "repository-branch-selector-container-{repository_key}"
                     ))
-                    .min_w_0()
-                    .max_w(relative(0.4))
+                    .min_w(px(48.))
+                    .flex_shrink_0()
+                    .max_w(px(92.))
                     .on_mouse_down(MouseButton::Left, {
                         let repository = repository.clone();
                         cx.listener(move |this, _, _, cx| {
@@ -12289,27 +12322,6 @@ impl GitPanel {
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(branch_selector),
             )
-            .when(summary.count > 0, |this| {
-                this.child(
-                    div()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_full()
-                        .bg(cx.theme().colors().text_accent)
-                        .child(
-                            Label::new(summary.count.to_string())
-                                .size(LabelSize::XSmall)
-                                .color(Color::Custom(gpui::white())),
-                        ),
-                )
-            })
-            .when(summary.count == 0 && summary.conflict == 0, |this| {
-                this.child(
-                    Label::new(localization::localized_str!("No changes"))
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                )
-            })
             .when(summary.conflict > 0, |this| {
                 this.child(
                     Label::new(format!("!{}", summary.conflict))
@@ -12335,6 +12347,9 @@ impl GitPanel {
                 div()
                     .id(format!("repository-graph-container-{repository_key}"))
                     .flex_shrink_0()
+                    .when(!is_active, |this| {
+                        this.visible_on_hover(row_hover_group.clone())
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
@@ -12358,6 +12373,9 @@ impl GitPanel {
                 div()
                     .id(format!("repository-actions-container-{repository_key}"))
                     .flex_shrink_0()
+                    .when(!is_active, |this| {
+                        this.visible_on_hover(row_hover_group.clone())
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(self.render_repository_actions_menu(
@@ -12579,11 +12597,24 @@ impl GitPanel {
                                                         ),
                                                 )
                                             })
-                                            .child(
-                                                Label::new(section_count.to_string())
-                                                    .size(LabelSize::XSmall)
-                                                    .color(Color::Muted),
-                                            )
+                                            .when(section_count > 0, |this| {
+                                                this.child(
+                                                    div()
+                                                        .h(px(16.0))
+                                                        .min_w(px(18.0))
+                                                        .px_1p5()
+                                                        .rounded_full()
+                                                        .bg(cx.theme().colors().text_accent)
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(
+                                                            Label::new(section_count.to_string())
+                                                                .size(LabelSize::XSmall)
+                                                                .color(Color::Custom(gpui::white())),
+                                                        ),
+                                                )
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.multi_repository_selection =
                                                     Some(section_selection.clone());
@@ -13071,6 +13102,7 @@ impl GitPanel {
     fn render_repository_section(
         &self,
         repository: Entity<Repository>,
+        depth: usize,
         show_entries: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -13096,8 +13128,12 @@ impl GitPanel {
             .flex_none()
             .w_full()
             .overflow_hidden()
-            .child(self.render_repository_header(repository.clone(), window, cx))
+            .child(self.render_repository_header(repository.clone(), depth, window, cx))
             .when(is_expanded && show_entries, |this| {
+                use gpui::AnimationExt as _;
+                let expand_anim_id: SharedString =
+                    format!("repo-entries-expand-{}", Self::repository_key(repository.read(cx)))
+                        .into();
                 this.child(
                     v_flex()
                         .ml_3()
@@ -13109,7 +13145,13 @@ impl GitPanel {
                             section_entries,
                             window,
                             cx,
-                        )),
+                        ))
+                        .with_animation(
+                            expand_anim_id,
+                            gpui::Animation::new(std::time::Duration::from_millis(140))
+                                .with_easing(gpui::ease_out_quint()),
+                            |el, delta| el.opacity(0.35 + 0.65 * delta),
+                        ),
                 )
             })
             .when(is_expanded && !show_entries, |this| {
@@ -13284,22 +13326,49 @@ impl Render for GitPanel {
                             let hidden_repos = self.hidden_repositories(cx);
                             let hidden_count = hidden_repos.len();
                             let git_panel = cx.weak_entity();
+                            let grouped_repositories = self.grouped_repositories(cx);
                             this.child(
                                 v_flex()
                                     .id("repository-list")
                                     .flex_1()
                                     .min_h_0()
-                                    .py_1()
-                                    .gap_1()
+                                    .gap_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.repository_list_scroll_handle)
-                                    .children(repositories.into_iter().map(|repository| {
-                                        self.render_repository_section(
-                                            repository,
+                                    .children(grouped_repositories.into_iter().map(|group| {
+                                        let has_worktrees = !group.linked_worktrees.is_empty();
+                                        let primary_section = self.render_repository_section(
+                                            group.primary,
+                                            0,
                                             true,
                                             window,
                                             cx,
-                                        )
+                                        );
+                                        if !has_worktrees {
+                                            return primary_section;
+                                        }
+                                        v_flex()
+                                            .flex_none()
+                                            .w_full()
+                                            .child(primary_section)
+                                            .child(
+                                                v_flex()
+                                                    .ml_3()
+                                                    .border_l_1()
+                                                    .border_color(cx.theme().colors().border_variant)
+                                                    .children(group.linked_worktrees.into_iter().map(
+                                                        |worktree| {
+                                                            self.render_repository_section(
+                                                                worktree,
+                                                                1,
+                                                                true,
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        },
+                                                    )),
+                                            )
+                                            .into_any_element()
                                     }))
                                     .when(hidden_count > 0, |this| {
                                         this.child(
@@ -17689,10 +17758,10 @@ mod tests {
             let repository_b_entries = &panel.repository_section_entries[&repository_b.read(cx).id];
             assert_eq!(repository_a_entries.list.len(), 3);
             assert_eq!(repository_b_entries.list.len(), 4);
-            assert_eq!(repository_a_entries.tracked_count, 2);
-            assert_eq!(repository_a_entries.untracked_count, 0);
-            assert_eq!(repository_b_entries.tracked_count, 1);
-            assert_eq!(repository_b_entries.untracked_count, 1);
+            assert_eq!(repository_a_entries.staged_count, 2);
+            assert_eq!(repository_a_entries.unstaged_count, 0);
+            assert_eq!(repository_b_entries.staged_count, 1);
+            assert_eq!(repository_b_entries.unstaged_count, 1);
             assert!(matches!(
                 repository_a_entries.list.first(),
                 Some(GitListEntry::Header(GitHeaderEntry {
