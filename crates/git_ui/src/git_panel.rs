@@ -9521,7 +9521,10 @@ impl GitPanel {
                                                         .saturating_sub(MAX_HISTORY_TAG_CHIPS);
                                                     h_flex()
                                                         .gap_1()
+                                                        .min_w_0()
                                                         .flex_shrink_0()
+                                                        .max_w(relative(0.55))
+                                                        .overflow_hidden()
                                                         .children(
                                                             ref_badges
                                                                 .iter()
@@ -9554,7 +9557,10 @@ impl GitPanel {
                                                                         .h(px(16.))
                                                                         .px_1p5()
                                                                         .gap_1()
-                                                                        .max_w(px(62.))
+                                                                        .min_w(px(36.))
+                                                                        .max_w(px(220.))
+                                                                        .flex_shrink(1.)
+                                                                        .overflow_hidden()
                                                                         .rounded_full()
                                                                         .bg(bg_color)
                                                                         .items_center()
@@ -9566,6 +9572,7 @@ impl GitPanel {
                                                                         .child(
                                                                             div()
                                                                                 .min_w_0()
+                                                                                .flex_1()
                                                                                 .overflow_hidden()
                                                                                 .text_ellipsis()
                                                                                 .whitespace_nowrap()
@@ -11761,7 +11768,15 @@ impl GitPanel {
 
     fn multi_repository_keyboard_items(&self, cx: &App) -> Vec<MultiRepositoryKeyboardItem> {
         let mut items = Vec::new();
-        for repository in self.sorted_repositories(cx) {
+        let mut visible_repositories = Vec::new();
+        for group in self.grouped_repositories(cx) {
+            let primary_expanded = self.repository_is_expanded(&group.primary, cx);
+            visible_repositories.push(group.primary);
+            if primary_expanded {
+                visible_repositories.extend(group.linked_worktrees);
+            }
+        }
+        for repository in visible_repositories {
             let repository_state = repository.read(cx);
             let repository_id = repository_state.id;
             let repository_key = Self::repository_key(repository_state);
@@ -12149,6 +12164,7 @@ impl GitPanel {
         &self,
         repository: Entity<Repository>,
         depth: usize,
+        linked_worktree_count: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -12160,6 +12176,11 @@ impl GitPanel {
         let repository_state = repository.read(cx);
         let repository_key = Self::repository_key(repository_state);
         let is_linked_worktree = repository_state.is_linked_worktree();
+        let work_dir_tooltip: SharedString = repository_state
+            .work_directory_abs_path
+            .to_string_lossy()
+            .into_owned()
+            .into();
         let display_name = disambiguated_names
             .as_ref()
             .and_then(|names| names.get(&repository_state.id))
@@ -12294,6 +12315,7 @@ impl GitPanel {
             )
             .child(
                 div()
+                    .id(format!("repository-name-{repository_key}"))
                     .min_w(px(44.))
                     .flex_1()
                     .overflow_hidden()
@@ -12302,16 +12324,44 @@ impl GitPanel {
                             .size(LabelSize::Small)
                             .weight(gpui::FontWeight::BOLD)
                             .truncate(),
-                    ),
+                    )
+                    .tooltip(Tooltip::text(work_dir_tooltip)),
             )
+            .when(linked_worktree_count > 0 && !is_expanded, |this| {
+                this.child(
+                    h_flex()
+                        .id(format!("repository-worktree-count-{repository_key}"))
+                        .flex_shrink_0()
+                        .px_1()
+                        .gap_0p5()
+                        .items_center()
+                        .rounded_sm()
+                        .bg(cx.theme().colors().element_active.opacity(0.6))
+                        .child(
+                            Icon::new(IconName::GitBranch)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            Label::new(format!("{linked_worktree_count}"))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .tooltip(Tooltip::text(format!(
+                            "{linked_worktree_count} linked worktree{}",
+                            if linked_worktree_count == 1 { "" } else { "s" }
+                        ))),
+                )
+            })
             .child(
                 div()
                     .id(format!(
                         "repository-branch-selector-container-{repository_key}"
                     ))
                     .min_w(px(48.))
-                    .flex_shrink_0()
-                    .max_w(px(92.))
+                    .flex_shrink(1.)
+                    .max_w(relative(0.55))
+                    .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, {
                         let repository = repository.clone();
                         cx.listener(move |this, _, _, cx| {
@@ -13103,6 +13153,7 @@ impl GitPanel {
         &self,
         repository: Entity<Repository>,
         depth: usize,
+        linked_worktree_count: usize,
         show_entries: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -13128,7 +13179,13 @@ impl GitPanel {
             .flex_none()
             .w_full()
             .overflow_hidden()
-            .child(self.render_repository_header(repository.clone(), depth, window, cx))
+            .child(self.render_repository_header(
+                repository.clone(),
+                depth,
+                linked_worktree_count,
+                window,
+                cx,
+            ))
             .when(is_expanded && show_entries, |this| {
                 use gpui::AnimationExt as _;
                 let expand_anim_id: SharedString =
@@ -13336,15 +13393,19 @@ impl Render for GitPanel {
                                     .overflow_y_scroll()
                                     .track_scroll(&self.repository_list_scroll_handle)
                                     .children(grouped_repositories.into_iter().map(|group| {
-                                        let has_worktrees = !group.linked_worktrees.is_empty();
+                                        let linked_worktree_count = group.linked_worktrees.len();
+                                        let has_worktrees = linked_worktree_count > 0;
+                                        let primary_expanded =
+                                            self.repository_is_expanded(&group.primary, cx);
                                         let primary_section = self.render_repository_section(
                                             group.primary,
                                             0,
+                                            linked_worktree_count,
                                             true,
                                             window,
                                             cx,
                                         );
-                                        if !has_worktrees {
+                                        if !has_worktrees || !primary_expanded {
                                             return primary_section;
                                         }
                                         v_flex()
@@ -13361,6 +13422,7 @@ impl Render for GitPanel {
                                                             self.render_repository_section(
                                                                 worktree,
                                                                 1,
+                                                                0,
                                                                 true,
                                                                 window,
                                                                 cx,
