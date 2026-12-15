@@ -150,6 +150,7 @@ pub struct Icon {
     source: IconSource,
     color: Color,
     group_hover_color: Option<Color>,
+    group_hover_named_color: Option<(SharedString, Color)>,
     size: Rems,
     transformation: Transformation,
     rotation_period: Option<Duration>,
@@ -161,6 +162,7 @@ impl Icon {
             source: IconSource::Embedded(icon.path().into()),
             color: Color::default(),
             group_hover_color: None,
+            group_hover_named_color: None,
             size: IconSize::default().rems(),
             transformation: Transformation::default(),
             rotation_period: None,
@@ -181,6 +183,7 @@ impl Icon {
             source,
             color: Color::default(),
             group_hover_color: None,
+            group_hover_named_color: None,
             size: IconSize::default().rems(),
             transformation: Transformation::default(),
             rotation_period: None,
@@ -192,6 +195,7 @@ impl Icon {
             source: IconSource::ExternalSvg(svg),
             color: Color::default(),
             group_hover_color: None,
+            group_hover_named_color: None,
             size: IconSize::default().rems(),
             transformation: Transformation::default(),
             rotation_period: None,
@@ -220,6 +224,15 @@ impl Icon {
     /// Not to be exposed outside of the `ui` crate.
     pub(crate) fn group_hover_color(mut self, color: impl Into<Option<Color>>) -> Self {
         self.group_hover_color = color.into();
+        self
+    }
+
+    pub(crate) fn group_hover_named_color(
+        mut self,
+        group: impl Into<SharedString>,
+        color: impl Into<Option<Color>>,
+    ) -> Self {
+        self.group_hover_named_color = color.into().map(|c| (group.into(), c));
         self
     }
 
@@ -268,6 +281,9 @@ impl RenderOnce for Icon {
             }
         };
         let group_hover_color = self.group_hover_color.map(|color| color.color(cx));
+        let group_hover_named_color = self
+            .group_hover_named_color
+            .map(|(group, color)| (group, color.color(cx)));
 
         svg.with_transformation(self.transformation)
             .when_some(self.rotation_period, |svg, period| {
@@ -281,6 +297,9 @@ impl RenderOnce for Icon {
             .text_color(color)
             .when_some(group_hover_color, |this, hover_color| {
                 this.group_hover("", |style| style.text_color(hover_color))
+            })
+            .when_some(group_hover_named_color, |this, (group, hover_color)| {
+                this.group_hover(group, |style| style.text_color(hover_color))
             })
             .into_any_element()
     }

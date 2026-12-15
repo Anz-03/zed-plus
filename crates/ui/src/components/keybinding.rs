@@ -563,7 +563,7 @@ fn render_modifiers_with_style(
             },
             KeyOrIcon::Icon(icon) => KeyIcon::new(icon, color)
                 .size(size)
-                .group_hover_color(hover_group_color.as_ref().map(|(_, c)| *c))
+                .group_hover_color(hover_group_color.clone())
                 .into_any_element(),
             KeyOrIcon::Plus => match style {
                 KeyBindingStyle::Default => "+".into_any_element(),
@@ -599,7 +599,7 @@ impl RenderOnce for Key {
             .h(size)
             .text_size(size)
             .line_height(relative(1.))
-            .text_color(self.color.unwrap_or(Color::Muted).color(cx))
+            .when_some(self.color, |this, color| this.text_color(color.color(cx)))
             .when_some(self.hover_group_color, |this, (group, hover_color)| {
                 this.group_hover(group, |s| s.text_color(hover_color.color(cx)))
             })
@@ -668,7 +668,7 @@ pub struct KeyIcon {
     icon: IconName,
     color: Option<Color>,
     size: Option<AbsoluteLength>,
-    hover_color: Option<Color>,
+    hover_color: Option<(SharedString, Color)>,
 }
 
 impl RenderOnce for KeyIcon {
@@ -678,8 +678,8 @@ impl RenderOnce for KeyIcon {
         Icon::new(self.icon)
             .size(IconSize::Custom(size.to_rems(window.rem_size())))
             .color(self.color.unwrap_or(Color::Muted))
-            .when_some(self.hover_color, |icon, hover_color| {
-                icon.group_hover_color(hover_color)
+            .when_some(self.hover_color, |icon, (group, hover_color)| {
+                icon.group_hover_named_color(group, hover_color)
             })
     }
 }
@@ -694,7 +694,7 @@ impl KeyIcon {
         }
     }
 
-    pub fn group_hover_color(mut self, color: Option<Color>) -> Self {
+    pub fn group_hover_color(mut self, color: Option<(SharedString, Color)>) -> Self {
         self.hover_color = color;
         self
     }

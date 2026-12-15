@@ -315,6 +315,7 @@ pub struct ContextMenu {
     /// re-selects the first item before the next on_hover(true) clears it.
     /// Always true when accessibility support is disabled.
     suppress_focus_selection: bool,
+    hovered_index: Option<usize>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -444,6 +445,7 @@ impl ContextMenu {
                     content_focus_handle: None,
                     ignore_blur_until: None,
                     suppress_focus_selection: !window.is_a11y_enabled(),
+                    hovered_index: None,
                 },
                 window,
                 cx,
@@ -487,6 +489,7 @@ impl ContextMenu {
                 content_focus_handle: None,
                 ignore_blur_until: None,
                 suppress_focus_selection: !window.is_a11y_enabled(),
+                    hovered_index: None,
             },
             window,
             cx,
@@ -1417,6 +1420,7 @@ impl ContextMenu {
                 content_focus_handle: None,
                 ignore_blur_until: None,
                 suppress_focus_selection: !window.is_a11y_enabled(),
+                    hovered_index: None,
             };
 
             menu = (builder)(menu, window, cx);
@@ -2083,6 +2087,7 @@ impl ContextMenu {
                         item.on_hover(cx.listener(move |this, hovered, window, cx| {
                             if *hovered {
                                 this.clear_selected();
+                                this.hovered_index = Some(ix);
                                 this.suppress_focus_selection = true;
                                 window.focus(&this.focus_handle, cx);
 
@@ -2091,6 +2096,10 @@ impl ContextMenu {
                                         this.close_submenu(false, cx);
                                     }
                                 }
+                                cx.notify();
+                            } else if this.hovered_index == Some(ix) {
+                                this.hovered_index = None;
+                                cx.notify();
                             }
                         }))
                     })
@@ -2117,6 +2126,10 @@ impl ContextMenu {
                             move |this, hovered, window, cx| {
                                 if *hovered {
                                     this.clear_selected();
+                                    this.hovered_index = Some(ix);
+                                    cx.notify();
+                                } else if this.hovered_index == Some(ix) {
+                                    this.hovered_index = None;
                                     cx.notify();
                                 }
 
@@ -2175,13 +2188,15 @@ impl ContextMenu {
                                     .unwrap_or_else(|| format!("MENU_ITEM-INDEX-{ix}"))
                             })
                             .children(action.as_ref().map(|action| {
+                                let is_highlighted =
+                                    is_active_descendant || self.hovered_index == Some(ix);
                                 let binding = self
                                     .action_context
                                     .as_ref()
                                     .map(|focus| KeyBinding::for_action_in(&**action, focus, cx))
                                     .unwrap_or_else(|| KeyBinding::for_action(&**action, cx))
                                     .disabled(*disabled)
-                                    .when(is_active_descendant && !*disabled, |b| {
+                                    .when(is_highlighted && !*disabled, |b| {
                                         b.color(Color::Custom(gpui::white()))
                                     })
                                     .when(!*disabled, |b| {
@@ -2347,6 +2362,7 @@ impl ContextMenu {
             content_focus_handle: None,
             ignore_blur_until: None,
             suppress_focus_selection: !window.is_a11y_enabled(),
+                    hovered_index: None,
         }
     }
 }
