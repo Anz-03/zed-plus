@@ -80,7 +80,6 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             disabled: false,
             items: vec![
                 MenuItem::action("关于 Zed+", zed_actions::About),
-                MenuItem::action(localization::localized_str!("Check for Updates"), auto_update::Check),
                 MenuItem::separator(),
                 MenuItem::submenu(Menu::new(localization::localized_str!("Settings")).items([
                     MenuItem::action(localization::localized_str!("Open Settings"), zed_actions::OpenSettings),
@@ -312,10 +311,6 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             name: application_menu_name("Help"),
             disabled: false,
             items: vec![
-                MenuItem::action(
-                    localization::localized_str!("View Release Notes Locally"),
-                    auto_update_ui::ViewReleaseNotesLocally,
-                ),
                 MenuItem::action(localization::localized_str!("View Telemetry"), zed_actions::OpenTelemetryLog),
                 MenuItem::action(localization::localized_str!("View Dependency Licenses"), zed_actions::OpenLicenses),
                 MenuItem::action(localization::localized_str!("Show Welcome"), onboarding::ShowWelcome),

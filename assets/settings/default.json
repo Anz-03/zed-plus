@@ -1762,9 +1762,9 @@
   //
   // Default: false
   "disable_ai": true,
-  // Automatically update Zed. This setting may be ignored on Linux if
-  // installed through a package manager.
-  "auto_update": true,
+  // Automatically update Zed. Disabled in Zed+ to prevent overwriting this
+  // fork with official Zed releases.
+  "auto_update": false,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:

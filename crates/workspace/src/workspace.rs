@@ -162,7 +162,7 @@ pub use workspace_settings::{
     RestoreOnStartupBehavior, StatusBarSettings, TabBarSettings, WorkspaceSettings,
     closing_last_window_quits_app, observe_accessible_mode,
 };
-use zed_actions::{Spawn, auto_update::Check, feedback::FileBugReport, theme::ToggleMode};
+use zed_actions::{Spawn, feedback::FileBugReport, theme::ToggleMode};
 
 use crate::{dock::PanelSizeState, item::ItemBufferKind, notifications::NotificationId};
 use crate::{
@@ -10057,7 +10057,7 @@ impl WorkspaceError for db::FileDbFailure {
 
     fn primary_action(&self) -> ErrorAction {
         match self {
-            Self::NewerVersion => ErrorAction::new(localization::localized_str!("Check for Updates"), Check),
+            Self::NewerVersion => ErrorAction::dismiss(),
             Self::Other => {
                 ErrorAction::new(localization::localized_str!("File an Issue"), FileBugReport).with_icon(IconName::Plus)
             }

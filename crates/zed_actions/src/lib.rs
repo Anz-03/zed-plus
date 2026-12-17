@@ -81,8 +81,6 @@ actions!(
         OpenPerformanceProfiler,
         /// Opens the onboarding view.
         OpenOnboarding,
-        /// Shows the auto-update notification for testing.
-        ShowUpdateNotification,
     ]
 );
 
@@ -424,18 +422,6 @@ pub mod project_panel {
             Toggle,
             /// Toggles focus on the project panel.
             ToggleFocus
-        ]
-    );
-}
-
-pub mod auto_update {
-    use gpui::actions;
-
-    actions!(
-        auto_update,
-        [
-            /// Checks for available updates.
-            Check,
         ]
     );
 }

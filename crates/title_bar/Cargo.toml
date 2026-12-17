@@ -32,7 +32,6 @@ test-support = [
 localization.workspace = true
 agent_settings.workspace = true
 anyhow.workspace = true
-auto_update.workspace = true
 fs.workspace = true
 platform_title_bar.workspace = true
 call.workspace = true
