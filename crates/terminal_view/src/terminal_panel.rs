@@ -202,23 +202,6 @@ impl TerminalPanel {
                                 }
                             }),
                     )
-                    .child({
-                        let zoomed = pane.is_zoomed();
-                        IconButton::new("toggle_zoom", IconName::Maximize)
-                            .icon_size(IconSize::Small)
-                            .toggle_state(zoomed)
-                            .selected_icon(IconName::Minimize)
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
-                            }))
-                            .tooltip(move |_window, cx| {
-                                Tooltip::for_action(
-                                    if zoomed { localization::localized_str!("Zoom Out") } else { localization::localized_str!("Zoom In") },
-                                    &ToggleZoom,
-                                    cx,
-                                )
-                            })
-                    })
                     .into_any_element()
                     .into();
                 (None, right_children)

@@ -118,8 +118,11 @@ impl TableView {
         for col in (0..this.engine.contents.number_of_cols).map(AnyColumn) {
             let table_cell = row.expect_get(col);
 
-            // TODO: Introduce `<null>` cell type
-            let cell_content = table_cell.display_value().cloned().unwrap_or_default();
+            let raw_value = table_cell.display_value();
+            let is_null = raw_value.is_none();
+            let cell_content = raw_value
+                .cloned()
+                .unwrap_or_else(|| SharedString::new_static("<null>"));
 
             let display_cell_id = DisplayCellId::new(display_row, col);
             let data_cell_id = DataCellId::new(data_row, col);
@@ -155,6 +158,9 @@ impl TableView {
                             .overflow_hidden()
                     },
                 )
+                .when(is_null, |div| {
+                    div.text_color(cx.theme().colors().text_muted).italic()
+                })
                 .child(TableView::create_selectable_cell(
                     display_cell_id,
                     cell_content,

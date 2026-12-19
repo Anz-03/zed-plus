@@ -1,5 +1,6 @@
 mod app_menus;
 mod ui_locale;
+mod vscode_settings_indicator;
 pub use ui_locale::initialize_localization;
 pub mod edit_prediction_registry;
 #[cfg(target_os = "macos")]
@@ -636,8 +637,11 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let notification_center = cx.new(|cx| {
             workspace::notifications::NotificationCenterButton::new(workspace_handle.downgrade(), cx)
         });
+        let vscode_settings_indicator =
+            cx.new(|_| vscode_settings_indicator::VsCodeSettingsIndicator::new(workspace));
         workspace.status_bar().update(cx, |status_bar, cx| {
             status_bar.add_right_item(notification_center, window, cx);
+            status_bar.add_right_item(vscode_settings_indicator, window, cx);
             status_bar.add_left_item(git_remote_status_bar, window, cx);
             if workspace::WorkspaceSettings::get_global(cx).panel_buttons_location
                 == settings::PanelButtonsLocation::Bottom

@@ -159,20 +159,34 @@ jobs:
           ZIP_PATH="${{ steps.package.outputs.zip_path }}"
           SHA_PATH="${{ steps.package.outputs.sha_path }}"
 
-          NOTES=$(cat <<'EOF'
+          PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          if [[ -n "$PREV_TAG" ]]; then
+            CHANGELOG=$(git log --no-merges --pretty=format:"- %s (\`%h\`)" "${PREV_TAG}..${TAG}" || true)
+            CHANGELOG_SECTION=$(printf '### Changes since `%s`\n\n%s' "$PREV_TAG" "$CHANGELOG")
+          else
+            CHANGELOG_SECTION=""
+          fi
+
+          NOTES=$(cat <<EOF
           ## Zed+ (macOS Apple Silicon)
 
-          Unofficial community fork of Zed (`v1.32.0`) featuring:
-          - **Multi-Repository & Nested `.gitignore` Git Panel** (including simultaneous multi-repo History expansion)
-          - **Universal Runtime Localization** (`zh-CN` Simplified Chinese & 14 locales via `zed-i18n`)
+          Unofficial community fork of Zed (\`v1.32.0\`) featuring:
+          - **Drop-in VS Code Compatibility**: \`.code-workspace\`, \`.vscode/settings.json\` (\`clangd.*\`), \`tasks.json\`, \`launch.json\`, plus status bar compatibility indicator & inline editor highlights
+          - **Multi-Repository & Worktree Git Panel**: nested worktree grouping, same-name repo disambiguation, adaptive mini GitGraph, and VS Code-aligned 22px density
+          - **Notification Center**: status bar popover with history, consecutive duplicate collapsing, message filter, copy, and timestamps
+          - **Live Markdown Preview, CSV/Table Viewer & Global Search Panel**
+          - **SSH Remote Sidebar & Drag-Out Download to Finder**
+          - **Universal Runtime Localization** (\`zh-CN\` Simplified Chinese & 14 locales via \`zed-i18n\`)
           - **WebRTC / LiveKit Stripped** on macOS for a leaner binary
 
+          ${CHANGELOG_SECTION}
+
           ### Installation / 安装说明
-          1. Download and unzip `Zed+.app`, then drag it to `/Applications/`.
+          1. Download and unzip \`Zed+.app\`, then drag it to \`/Applications/\`.
           2. Because this community build uses ad-hoc signing (not Apple notarized), run the following command once before opening if macOS Gatekeeper blocks it:
-             ```bash
+             \`\`\`bash
              xattr -cr /Applications/Zed+.app
-             ```
+             \`\`\`
           EOF
           )
 

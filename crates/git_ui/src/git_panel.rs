@@ -10,7 +10,7 @@ use crate::commit_context_menu::{
 };
 use crate::commit_modal::CommitModal;
 use crate::commit_tooltip::{CommitAvatar, CommitTooltip};
-use crate::commit_view::CommitView;
+use crate::commit_view::{CommitView, CommitViewOptions};
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{Diff, ProjectDiff};
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
@@ -41,7 +41,7 @@ use git::repository::{
     UpstreamTrackingStatus, get_git_committer,
 };
 use git::stash::GitStash;
-use git::status::{DiffStat, StageStatus};
+use git::status::{DiffStat, StageStatus, StatusCode, TrackedStatus};
 use git::{
     Amend, Commit, RestoreFile, Signoff, SkipHooks, ToggleStaged, repository::RepoPath,
     status::FileStatus,
@@ -70,7 +70,8 @@ use notifications::status_toast::StatusToast;
 use project::{
     Fs, Project, ProjectPath,
     git_store::{
-        CommitDataState, GitStore, GitStoreEvent, Repository, RepositoryEvent, RepositoryId,
+        CommitDataState, CommitFile, GitStore, GitStoreEvent, Repository, RepositoryEvent,
+        RepositoryId,
         diff_buffer_list::{BranchDiffEvent, DiffBase, DiffBufferList},
         pending_op,
     },
@@ -675,6 +676,89 @@ enum CommitHistory {
     /// An empty list means the repository has no commits.
     Loaded(Rc<[CommitHistoryEntry]>),
     Error(SharedString),
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+struct MiniGraphCommitFile {
+    path: RepoPath,
+    file_name: SharedString,
+    dir_path: SharedString,
+    status: FileStatus,
+}
+
+impl MiniGraphCommitFile {
+    fn from_commit_file(file: &CommitFile) -> Self {
+        let file_name: SharedString = file
+            .path
+            .file_name()
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+            .into();
+        let dir_path: SharedString = file
+            .path
+            .parent()
+            .map(|p| p.as_unix_str().to_string())
+            .unwrap_or_default()
+            .into();
+        let status_code = match (&file.old_text, &file.new_text) {
+            (None, Some(_)) => StatusCode::Added,
+            (Some(_), None) => StatusCode::Deleted,
+            _ => StatusCode::Modified,
+        };
+        let status = FileStatus::Tracked(TrackedStatus {
+            index_status: status_code,
+            worktree_status: StatusCode::Unmodified,
+        });
+        Self {
+            path: file.path.clone(),
+            file_name,
+            dir_path,
+            status,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+enum CommitFilesState {
+    Loading,
+    Loaded(Rc<[MiniGraphCommitFile]>),
+    Error(SharedString),
+}
+
+#[derive(Clone)]
+enum MiniGraphRow {
+    Commit {
+        commit_index: usize,
+        entry: CommitHistoryEntry,
+        is_expanded: bool,
+    },
+    CommitFilesLoading {
+        commit_index: usize,
+    },
+    CommitFilesEmpty {
+        commit_index: usize,
+    },
+    CommitFilesError {
+        commit_index: usize,
+        error: SharedString,
+    },
+    CommitFile {
+        commit_index: usize,
+        commit_sha: Oid,
+        file: MiniGraphCommitFile,
+    },
+}
+
+impl MiniGraphRow {
+    fn commit_index(&self) -> usize {
+        match self {
+            MiniGraphRow::Commit { commit_index, .. }
+            | MiniGraphRow::CommitFilesLoading { commit_index, .. }
+            | MiniGraphRow::CommitFilesEmpty { commit_index, .. }
+            | MiniGraphRow::CommitFilesError { commit_index, .. }
+            | MiniGraphRow::CommitFile { commit_index, .. } => *commit_index,
+        }
+    }
 }
 
 /// Discarding only unstaged changes leaves the index alone, so such an op says
@@ -1422,6 +1506,10 @@ pub struct GitPanel {
     commit_history: CommitHistory,
     focused_history_entry: Option<usize>,
     active_history_sha: Option<Oid>,
+    active_history_file: Option<(Oid, RepoPath)>,
+    expanded_history_commits: HashSet<(RepositoryId, Oid)>,
+    history_commit_files: HashMap<(RepositoryId, Oid), CommitFilesState>,
+    history_commit_file_tasks: HashMap<(RepositoryId, Oid), Task<()>>,
     history_keyboard_nav: bool,
     _commit_message_buffer_subscription: Option<Subscription>,
     _repo_subscriptions: Vec<Subscription>,
@@ -2004,6 +2092,10 @@ impl GitPanel {
                 commit_history: CommitHistory::Loading,
                 focused_history_entry: None,
                 active_history_sha: None,
+                active_history_file: None,
+                expanded_history_commits: HashSet::default(),
+                history_commit_files: HashMap::default(),
+                history_commit_file_tasks: HashMap::default(),
                 history_keyboard_nav: false,
                 _commit_message_buffer_subscription: None,
                 _repo_subscriptions: Vec::new(),
@@ -8659,6 +8751,22 @@ impl GitPanel {
                         let pin_dirty = self.multi_repo_state.pin_dirty_repositories;
                         let hidden_repos = self.hidden_repositories(cx);
                 this.child(
+                    IconButton::new("fetch-all-repositories", IconName::ArrowDown)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::text("全部 Fetch（拉取所有可见仓库远端引用）"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.fetch_all_repositories(window, cx);
+                        })),
+                )
+                .child(
+                    IconButton::new("pull-all-repositories", IconName::Download)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::text("全部 Pull（更新所有可见仓库当前分支）"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.pull_all_repositories(window, cx);
+                        })),
+                )
+                .child(
                     IconButton::new("collapse-all-repositories", IconName::ListCollapse)
                         .icon_size(IconSize::Small)
                         .tooltip(Tooltip::text(localization::localized_str!(
@@ -8897,15 +9005,161 @@ impl GitPanel {
         }
     }
 
-    fn active_history_entry_index(&self) -> Option<usize> {
+    fn build_mini_graph_rows(
+        &self,
+        repository_id: RepositoryId,
+        entries: &[CommitHistoryEntry],
+    ) -> Rc<[MiniGraphRow]> {
+        let mut rows = Vec::with_capacity(entries.len());
+        for (commit_index, entry) in entries.iter().enumerate() {
+            let key = (repository_id, entry.sha);
+            let is_expanded = self.expanded_history_commits.contains(&key);
+            rows.push(MiniGraphRow::Commit {
+                commit_index,
+                entry: entry.clone(),
+                is_expanded,
+            });
+            if is_expanded {
+                match self.history_commit_files.get(&key) {
+                    None | Some(CommitFilesState::Loading) => {
+                        rows.push(MiniGraphRow::CommitFilesLoading { commit_index });
+                    }
+                    Some(CommitFilesState::Error(error)) => {
+                        rows.push(MiniGraphRow::CommitFilesError {
+                            commit_index,
+                            error: error.clone(),
+                        });
+                    }
+                    Some(CommitFilesState::Loaded(files)) if files.is_empty() => {
+                        rows.push(MiniGraphRow::CommitFilesEmpty { commit_index });
+                    }
+                    Some(CommitFilesState::Loaded(files)) => {
+                        for file in files.iter() {
+                            rows.push(MiniGraphRow::CommitFile {
+                                commit_index,
+                                commit_sha: entry.sha,
+                                file: file.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Rc::from(rows)
+    }
+
+    fn active_mini_graph_rows(&self, cx: &App) -> Rc<[MiniGraphRow]> {
+        let entries = self.commit_history_entries();
+        if let Some(repository) = self.active_repository.as_ref() {
+            let repository_id = repository.read(cx).id;
+            self.build_mini_graph_rows(repository_id, entries)
+        } else {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(commit_index, entry)| MiniGraphRow::Commit {
+                    commit_index,
+                    entry: entry.clone(),
+                    is_expanded: false,
+                })
+                .collect()
+        }
+    }
+
+    fn toggle_history_commit_expanded(
+        &mut self,
+        repository: Entity<Repository>,
+        sha: Oid,
+        cx: &mut Context<Self>,
+    ) {
+        let repository_id = repository.read(cx).id;
+        let key = (repository_id, sha);
+        if self.expanded_history_commits.remove(&key) {
+            cx.notify();
+            return;
+        }
+        self.expanded_history_commits.insert(key);
+
+        let needs_load = !matches!(
+            self.history_commit_files.get(&key),
+            Some(CommitFilesState::Loaded(_)) | Some(CommitFilesState::Loading)
+        );
+        if needs_load {
+            self.history_commit_files
+                .insert(key, CommitFilesState::Loading);
+            let diff_task =
+                repository.update(cx, |repo, cx| repo.load_commit_diff(sha.to_string(), false, cx));
+            let task = cx.spawn(async move |this, cx| {
+                let result = diff_task.await;
+                this.update(cx, |this, cx| {
+                    this.history_commit_file_tasks.remove(&key);
+                    match result {
+                        Ok(diff) => {
+                            let files: Rc<[MiniGraphCommitFile]> = diff
+                                .files
+                                .iter()
+                                .map(MiniGraphCommitFile::from_commit_file)
+                                .collect();
+                            this.history_commit_files
+                                .insert(key, CommitFilesState::Loaded(files));
+                        }
+                        Err(err) => {
+                            this.history_commit_files
+                                .insert(key, CommitFilesState::Error(err.to_string().into()));
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            self.history_commit_file_tasks.insert(key, task);
+        }
+
+        cx.notify();
+    }
+
+    fn open_history_commit_file(
+        &self,
+        repository: WeakEntity<Repository>,
+        sha: Oid,
+        file_path: RepoPath,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        CommitView::open(
+            sha.to_string(),
+            repository,
+            self.workspace.clone(),
+            CommitViewOptions {
+                file_filter: Some(file_path),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn active_history_entry_index(&self, cx: &App) -> Option<usize> {
         let active_history_sha = self.active_history_sha?;
-        self.commit_history_entries()
-            .iter()
-            .position(|entry| entry.sha == active_history_sha)
+        let rows = self.active_mini_graph_rows(cx);
+        if let Some((active_sha, active_path)) = self.active_history_file.as_ref() {
+            if let Some(pos) = rows.iter().position(|row| match row {
+                MiniGraphRow::CommitFile {
+                    commit_sha, file, ..
+                } => commit_sha == active_sha && &file.path == active_path,
+                _ => false,
+            }) {
+                return Some(pos);
+            }
+        }
+        rows.iter().position(|row| match row {
+            MiniGraphRow::Commit { entry, .. } => entry.sha == active_history_sha,
+            _ => false,
+        })
     }
 
     fn update_active_history_sha(&mut self, cx: &mut Context<Self>) {
-        let active_history_sha = maybe!({
+        let (active_history_sha, active_history_file) = maybe!({
             let repository = self.active_repository.as_ref()?;
             let commit_view = self
                 .workspace
@@ -8916,20 +9170,27 @@ impl GitPanel {
             if commit_view.repository() != repository {
                 return None;
             }
-            commit_view.commit_sha().parse().ok()
-        });
-        if self.active_history_sha == active_history_sha {
+            let sha: Oid = commit_view.commit_sha().parse().ok()?;
+            let file = commit_view.file_filter().cloned().map(|path| (sha, path));
+            Some((sha, file))
+        })
+        .map(|(sha, file)| (Some(sha), file))
+        .unwrap_or((None, None));
+        if self.active_history_sha == active_history_sha
+            && self.active_history_file == active_history_file
+        {
             return;
         }
         self.active_history_sha = active_history_sha;
-        if let Some(index) = self.active_history_entry_index() {
+        self.active_history_file = active_history_file;
+        if let Some(index) = self.active_history_entry_index(cx) {
             self.focused_history_entry = Some(index);
         }
         cx.notify();
     }
 
     fn select_next_history_entry(&mut self, cx: &mut Context<Self>) {
-        let count = self.commit_history_entries().len();
+        let count = self.active_mini_graph_rows(cx).len();
         if count == 0 {
             return;
         }
@@ -8945,7 +9206,7 @@ impl GitPanel {
     }
 
     fn select_previous_history_entry(&mut self, cx: &mut Context<Self>) {
-        let count = self.commit_history_entries().len();
+        let count = self.active_mini_graph_rows(cx).len();
         if count == 0 {
             return;
         }
@@ -8960,37 +9221,50 @@ impl GitPanel {
         cx.notify();
     }
 
-    fn open_selected_history_commit(&self, window: &mut Window, cx: &mut App) {
+    fn open_selected_history_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.focused_history_entry else {
             return;
         };
-        let Some(entry) = self.commit_history_entries().get(index) else {
+        let Some(active_repository) = self.active_repository.clone() else {
             return;
         };
-        let Some(active_repository) = self.active_repository.as_ref() else {
+        let rows = self.active_mini_graph_rows(cx);
+        let Some(row) = rows.get(index) else {
             return;
         };
-        CommitView::open(
-            entry.sha.to_string(),
-            active_repository.downgrade(),
-            self.workspace.clone(),
-            Default::default(),
-            window,
-            cx,
-        );
+        match row {
+            MiniGraphRow::Commit { entry, .. } => {
+                self.toggle_history_commit_expanded(active_repository, entry.sha, cx);
+            }
+            MiniGraphRow::CommitFile {
+                commit_sha, file, ..
+            } => {
+                self.open_history_commit_file(
+                    active_repository.downgrade(),
+                    *commit_sha,
+                    file.path.clone(),
+                    window,
+                    cx,
+                );
+            }
+            MiniGraphRow::CommitFilesLoading { .. }
+            | MiniGraphRow::CommitFilesEmpty { .. }
+            | MiniGraphRow::CommitFilesError { .. } => {}
+        }
     }
 
     fn deploy_history_context_menu_for_repository(
         &mut self,
         repository: Entity<Repository>,
         position: Point<Pixels>,
-        index: usize,
+        commit_index: usize,
+        row_index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(commit) = self
             .repository_commit_history_entries(&repository, cx)
-            .get(index)
+            .get(commit_index)
             .cloned()
         else {
             return;
@@ -9008,9 +9282,9 @@ impl GitPanel {
             window,
             cx,
         );
-        self.focused_history_entry = Some(index);
+        self.focused_history_entry = Some(row_index);
         self.history_keyboard_nav = false;
-        self.set_context_menu(context_menu, position, Some(index), window, cx);
+        self.set_context_menu(context_menu, position, Some(row_index), window, cx);
     }
 
     fn activate_changes_tab(
@@ -9214,10 +9488,10 @@ impl GitPanel {
         self.commit_history = commit_history;
         // Keep the focused entry within range as the history grows or clears,
         // starting from the active commit when nothing is focused yet.
-        let count = self.commit_history_entries().len();
+        let count = self.active_mini_graph_rows(cx).len();
         let focused = self
             .focused_history_entry
-            .or_else(|| self.active_history_entry_index());
+            .or_else(|| self.active_history_entry_index(cx));
         self.focused_history_entry =
             focused.and_then(|focused| (count > 0).then(|| focused.min(count - 1)));
         if changed {
@@ -9267,10 +9541,15 @@ impl GitPanel {
         let repository_key = Self::repository_key(repository.read(cx));
         let workspace = self.workspace.clone();
         let repo_weak = repository.downgrade();
-        let item_count = entries.len();
+        let repository_id = repository.read(cx).id;
+        let rows = self.build_mini_graph_rows(repository_id, &entries);
+        let item_count = rows.len();
 
         let focused_history_entry = is_active_repo.then_some(self.focused_history_entry).flatten();
         let active_history_sha = is_active_repo.then_some(self.active_history_sha).flatten();
+        let active_history_file = is_active_repo
+            .then(|| self.active_history_file.clone())
+            .flatten();
         let is_panel_focused = self.focus_handle.is_focused(window);
         let show_focus_border = self.history_keyboard_nav;
         let has_context_menu = self.context_menu.is_some();
@@ -9282,7 +9561,6 @@ impl GitPanel {
             })
             .flatten();
 
-        let repository_id = repository.read(cx).id;
         let graph_data = self.repository_graph_layouts.get(&repository_id).cloned();
         let head_sha: Option<Oid> = repository
             .read(cx)
@@ -9311,384 +9589,699 @@ impl GitPanel {
                         let repo_weak = repo_weak;
                         let git_panel = cx.weak_entity();
                         let graph_data = graph_data;
+                        let rows = rows;
+                        let active_history_file = active_history_file;
                         move |range, _window, cx| {
+                            let visible_rows = &rows[range.clone()];
+                            let commit_range = visible_rows.first().zip(visible_rows.last()).map(
+                                |(first, last)| first.commit_index()..last.commit_index() + 1,
+                            );
                             let visible_lanes = graph_data
                                 .as_ref()
-                                .map(|g| g.visible_max_lanes(range.clone()))
+                                .zip(commit_range)
+                                .map(|(g, r)| g.visible_max_lanes(r))
                                 .unwrap_or(1);
                             let graph_width =
                                 crate::graph_layout::compact_graph_width(visible_lanes);
-                            let date_style = GitPanelSettings::get_global(cx).date_style;
+                            let settings = GitPanelSettings::get_global(cx);
+                            let date_style = settings.date_style;
+                            let show_file_icons = settings.file_icons;
                             let visible_data: Vec<Option<Arc<CommitData>>> = repo_weak
                                 .update(cx, |repository, cx| {
-                                    entries[range.clone()]
+                                    visible_rows
                                         .iter()
-                                        .map(|entry| {
-                                            match repository.fetch_commit_data(entry.sha, false, cx)
-                                            {
-                                                CommitDataState::Loaded(data) => Some(data.clone()),
-                                                CommitDataState::Loading(_) => None,
+                                        .map(|row| match row {
+                                            MiniGraphRow::Commit { entry, .. } => {
+                                                match repository
+                                                    .fetch_commit_data(entry.sha, false, cx)
+                                                {
+                                                    CommitDataState::Loaded(data) => {
+                                                        Some(data.clone())
+                                                    }
+                                                    CommitDataState::Loading(_) => None,
+                                                }
                                             }
+                                            _ => None,
                                         })
                                         .collect()
                                 })
-                                .unwrap_or_default();
+                                .unwrap_or_else(|_| vec![None; visible_rows.len()]);
 
-                            entries[range.clone()]
+                            visible_rows
                                 .iter()
                                 .zip(visible_data)
                                 .enumerate()
-                                .map(|(ix, (entry, data))| {
-                                    let index = range.start + ix;
-                                    let sha_string = entry.sha.to_string();
-                                    let short_sha: SharedString =
-                                        sha_string[..7.min(sha_string.len())].to_string().into();
+                                .map(|(ix, (row, data))| {
+                                    let row_index = range.start + ix;
+                                    let is_focused = focused_history_entry == Some(row_index);
 
-                                    #[derive(Clone, Copy, PartialEq, Eq)]
-                                    enum MiniGraphRefKind {
-                                        HeadBranch,
-                                        RemoteBranch,
-                                        LocalBranch,
-                                        Tag,
-                                    }
+                                    match row {
+                                        MiniGraphRow::Commit {
+                                            commit_index,
+                                            entry,
+                                            is_expanded,
+                                        } => {
+                                            let commit_index = *commit_index;
+                                            let is_expanded = *is_expanded;
+                                            let commit_sha = entry.sha;
+                                            let sha_string = entry.sha.to_string();
+                                            let short_sha: SharedString = sha_string
+                                                [..7.min(sha_string.len())]
+                                                .to_string()
+                                                .into();
 
-                                    let ref_badges: Vec<(MiniGraphRefKind, SharedString)> = graph_data
-                                        .as_ref()
-                                        .and_then(|g| g.commits.get(index))
-                                        .map(|commit_entry| {
-                                            commit_entry
-                                                .data
-                                                .ref_names
-                                                .iter()
-                                                .filter_map(|ref_name| {
-                                                    let s = ref_name.as_ref();
-                                                    if s == "HEAD" {
-                                                        return None;
-                                                    }
-                                                    if let Some(branch) = s.strip_prefix("HEAD -> ") {
-                                                        (!branch.is_empty()).then(|| {
-                                                            (MiniGraphRefKind::HeadBranch, SharedString::from(branch.to_owned()))
-                                                        })
-                                                    } else if let Some(tag) = s.strip_prefix("tag: ") {
-                                                        (!tag.is_empty()).then(|| {
-                                                            (MiniGraphRefKind::Tag, SharedString::from(tag.to_owned()))
-                                                        })
-                                                    } else if s.contains('/') {
-                                                        Some((MiniGraphRefKind::RemoteBranch, SharedString::from(s.to_owned())))
-                                                    } else if !s.is_empty() {
-                                                        Some((MiniGraphRefKind::LocalBranch, SharedString::from(s.to_owned())))
-                                                    } else {
-                                                        None
-                                                    }
+                                            #[derive(Clone, Copy, PartialEq, Eq)]
+                                            enum MiniGraphRefKind {
+                                                HeadBranch,
+                                                RemoteBranch,
+                                                LocalBranch,
+                                                Tag,
+                                            }
+
+                                            let ref_badges: Vec<(MiniGraphRefKind, SharedString)> =
+                                                graph_data
+                                                    .as_ref()
+                                                    .and_then(|g| g.commits.get(commit_index))
+                                                    .map(|commit_entry| {
+                                                        commit_entry
+                                                            .data
+                                                            .ref_names
+                                                            .iter()
+                                                            .filter_map(|ref_name| {
+                                                                let s = ref_name.as_ref();
+                                                                if s == "HEAD" {
+                                                                    return None;
+                                                                }
+                                                                if let Some(branch) =
+                                                                    s.strip_prefix("HEAD -> ")
+                                                                {
+                                                                    (!branch.is_empty()).then(|| {
+                                                                        (
+                                                                            MiniGraphRefKind::HeadBranch,
+                                                                            SharedString::from(
+                                                                                branch.to_owned(),
+                                                                            ),
+                                                                        )
+                                                                    })
+                                                                } else if let Some(tag) =
+                                                                    s.strip_prefix("tag: ")
+                                                                {
+                                                                    (!tag.is_empty()).then(|| {
+                                                                        (
+                                                                            MiniGraphRefKind::Tag,
+                                                                            SharedString::from(
+                                                                                tag.to_owned(),
+                                                                            ),
+                                                                        )
+                                                                    })
+                                                                } else if s.contains('/') {
+                                                                    Some((
+                                                                        MiniGraphRefKind::RemoteBranch,
+                                                                        SharedString::from(
+                                                                            s.to_owned(),
+                                                                        ),
+                                                                    ))
+                                                                } else if !s.is_empty() {
+                                                                    Some((
+                                                                        MiniGraphRefKind::LocalBranch,
+                                                                        SharedString::from(
+                                                                            s.to_owned(),
+                                                                        ),
+                                                                    ))
+                                                                } else {
+                                                                    None
+                                                                }
+                                                            })
+                                                            .collect::<Vec<_>>()
+                                                    })
+                                                    .filter(|refs| !refs.is_empty())
+                                                    .unwrap_or_else(|| {
+                                                        entry
+                                                            .tag_names
+                                                            .iter()
+                                                            .cloned()
+                                                            .map(|t| (MiniGraphRefKind::Tag, t))
+                                                            .collect()
+                                                    });
+
+                                            let (subject, author_name, timestamp): (
+                                                SharedString,
+                                                SharedString,
+                                                Option<i64>,
+                                            ) = match &data {
+                                                Some(data) => (
+                                                    data.subject.clone(),
+                                                    data.author_name.clone(),
+                                                    Some(data.commit_timestamp),
+                                                ),
+                                                None => (
+                                                    localization::localized_str!("Loading…").into(),
+                                                    "".into(),
+                                                    None,
+                                                ),
+                                            };
+
+                                            let formatted_time: SharedString = timestamp
+                                                .and_then(|ts| {
+                                                    time::OffsetDateTime::from_unix_timestamp(ts)
+                                                        .ok()
                                                 })
-                                                .collect::<Vec<_>>()
-                                        })
-                                        .filter(|refs| !refs.is_empty())
-                                        .unwrap_or_else(|| {
-                                            entry
-                                                .tag_names
-                                                .iter()
-                                                .cloned()
-                                                .map(|t| (MiniGraphRefKind::Tag, t))
-                                                .collect()
-                                        });
+                                                .map(|dt| {
+                                                    crate::git_timestamp::format_git_date(
+                                                        dt, date_style, cx,
+                                                    )
+                                                    .into()
+                                                })
+                                                .unwrap_or_else(|| "".into());
 
-                                    let (subject, author_name, timestamp): (
-                                        SharedString,
-                                        SharedString,
-                                        Option<i64>,
-                                    ) = match &data {
-                                        Some(data) => (
-                                            data.subject.clone(),
-                                            data.author_name.clone(),
-                                            Some(data.commit_timestamp),
-                                        ),
-                                        None => (
-                                            localization::localized_str!("Loading…").into(),
-                                            "".into(),
-                                            None,
-                                        ),
-                                    };
+                                            let is_head = head_sha == Some(entry.sha);
+                                            let is_unpushed = commit_index < ahead_count;
+                                            let is_active = active_history_sha == Some(entry.sha)
+                                                && (active_history_file.is_none() || !is_expanded);
+                                            let is_context_menu_target =
+                                                context_menu_target_index == Some(row_index);
+                                            let repo = repo_weak.clone();
+                                            let subject_for_tooltip = subject.clone();
+                                            let author_for_tooltip = author_name.clone();
+                                            let short_sha_for_tooltip = short_sha.clone();
 
-                                    let formatted_time: SharedString = timestamp
-                                        .and_then(|ts| {
-                                            time::OffsetDateTime::from_unix_timestamp(ts).ok()
-                                        })
-                                        .map(|dt| {
-                                            crate::git_timestamp::format_git_date(
-                                                dt, date_style, cx,
-                                            )
-                                            .into()
-                                        })
-                                        .unwrap_or_else(|| "".into());
+                                            let graph_canvas = {
+                                                let graph_data = graph_data.clone();
+                                                let row_bg = if is_active {
+                                                    cx.theme().colors().element_selected
+                                                } else {
+                                                    cx.theme().colors().panel_background
+                                                };
+                                                let accents = cx.theme().accents().clone();
+                                                let head_color =
+                                                    cx.theme().colors().border_focused;
+                                                let ahead_color =
+                                                    cx.theme().colors().text_accent;
 
-                                    let is_head = head_sha == Some(entry.sha);
-                                    let is_unpushed = index < ahead_count;
-                                    let is_focused = focused_history_entry == Some(index);
-                                    let is_active = active_history_sha == Some(entry.sha);
-                                    let is_context_menu_target =
-                                        context_menu_target_index == Some(index);
-                                    let workspace = workspace.clone();
-                                    let repo = repo_weak.clone();
-                                    let sha_for_click = sha_string;
-                                    let subject_for_tooltip = subject.clone();
-                                    let author_for_tooltip = author_name.clone();
-                                    let short_sha_for_tooltip = short_sha.clone();
-
-                                    let graph_canvas = {
-                                        let graph_data = graph_data.clone();
-                                        let row_bg = if is_active {
-                                            cx.theme().colors().element_selected
-                                        } else {
-                                            cx.theme().colors().panel_background
-                                        };
-                                        let accents = cx.theme().accents().clone();
-                                        let head_color = cx.theme().colors().border_focused;
-                                        let ahead_color = cx.theme().colors().text_accent;
-
-                                        gpui::canvas(
-                                            |_, _, _| {},
-                                            move |bounds, _, window, _| {
-                                                if let Some(graph_data) = graph_data.as_ref() {
-                                                    crate::graph_layout::paint_compact_graph_row(
-                                                        index,
-                                                        graph_data,
-                                                        is_head,
-                                                        is_unpushed,
-                                                        &accents,
-                                                        head_color,
-                                                        ahead_color,
-                                                        row_bg,
-                                                        bounds,
-                                                        window,
-                                                    );
-                                                }
-                                            },
-                                        )
-                                        .w(graph_width)
-                                        .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
-                                        .flex_shrink_0()
-                                    };
-
-                                    h_flex()
-                                        .id((item_id_prefix.clone(), index))
-                                        .cursor_pointer()
-                                        .w_full()
-                                        .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
-                                        .pr_2()
-                                        .gap_1()
-                                        .items_center()
-                                        .border_1()
-                                        .border_color(gpui::transparent_black())
-                                        .when(
-                                            is_focused && is_panel_focused && show_focus_border,
-                                            |this| {
-                                                this.border_color(
-                                                    cx.theme().colors().panel_focused_border,
+                                                gpui::canvas(
+                                                    |_, _, _| {},
+                                                    move |bounds, _, window, _| {
+                                                        if let Some(graph_data) =
+                                                            graph_data.as_ref()
+                                                        {
+                                                            crate::graph_layout::paint_compact_graph_row(
+                                                                commit_index,
+                                                                graph_data,
+                                                                is_head,
+                                                                is_unpushed,
+                                                                &accents,
+                                                                head_color,
+                                                                ahead_color,
+                                                                row_bg,
+                                                                bounds,
+                                                                window,
+                                                            );
+                                                        }
+                                                    },
                                                 )
-                                            },
-                                        )
-                                        .when_else(
-                                            is_active,
-                                            |this| this.bg(cx.theme().colors().element_selected),
-                                            |this| {
-                                                this.hover(|s| {
-                                                    s.bg(cx.theme().colors().element_hover)
-                                                })
-                                                .when(is_context_menu_target, |this| {
-                                                    this.bg(cx.theme().colors().element_hover)
-                                                })
-                                            },
-                                        )
-                                        .child(graph_canvas)
-                                        .child(
+                                                .w(graph_width)
+                                                .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
+                                                .flex_shrink_0()
+                                            };
+
                                             h_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
+                                                .id((item_id_prefix.clone(), row_index))
+                                                .cursor_pointer()
+                                                .w_full()
+                                                .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
+                                                .pl_1()
+                                                .pr_2()
                                                 .gap_1()
                                                 .items_center()
+                                                .when(
+                                                    is_focused
+                                                        && is_panel_focused
+                                                        && show_focus_border,
+                                                    |this| {
+                                                        this.border_1().border_color(
+                                                            cx.theme()
+                                                                .colors()
+                                                                .panel_focused_border,
+                                                        )
+                                                    },
+                                                )
+                                                .when_else(
+                                                    is_active,
+                                                    |this| {
+                                                        this.bg(
+                                                            cx.theme().colors().element_selected,
+                                                        )
+                                                    },
+                                                    |this| {
+                                                        this.hover(|s| {
+                                                            s.bg(cx.theme().colors().element_hover)
+                                                        })
+                                                        .when(is_context_menu_target, |this| {
+                                                            this.bg(
+                                                                cx.theme().colors().element_hover,
+                                                            )
+                                                        })
+                                                    },
+                                                )
+                                                .child(graph_canvas)
                                                 .child(
-                                                    div().flex_1().min_w_0().child(
-                                                        Label::new(subject)
-                                                            .size(LabelSize::Small)
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .gap_1()
+                                                        .items_center()
+                                                        .child(
+                                                            div().flex_1().min_w_0().child(
+                                                                Label::new(subject)
+                                                                    .size(LabelSize::Small)
+                                                                    .truncate(),
+                                                            ),
+                                                        )
+                                                        .children((!ref_badges.is_empty()).then(
+                                                            || {
+                                                                let hidden_ref_count = ref_badges
+                                                                    .len()
+                                                                    .saturating_sub(
+                                                                        MAX_HISTORY_TAG_CHIPS,
+                                                                    );
+                                                                h_flex()
+                                                                    .gap_1()
+                                                                    .min_w_0()
+                                                                    .flex_shrink_0()
+                                                                    .max_w(relative(0.55))
+                                                                    .overflow_hidden()
+                                                                    .children(
+                                                                        ref_badges
+                                                                            .iter()
+                                                                            .take(MAX_HISTORY_TAG_CHIPS)
+                                                                            .enumerate()
+                                                                            .map(|(badge_ix, (kind, ref_name))| {
+                                                                                let ref_name = ref_name.clone();
+                                                                                let (bg_color, icon) = match kind {
+                                                                                    MiniGraphRefKind::HeadBranch => (
+                                                                                        gpui::rgb(0x007acc),
+                                                                                        IconName::GitBranch,
+                                                                                    ),
+                                                                                    MiniGraphRefKind::RemoteBranch => (
+                                                                                        gpui::rgb(0x7c3aed),
+                                                                                        IconName::ArrowUpRight,
+                                                                                    ),
+                                                                                    MiniGraphRefKind::LocalBranch => (
+                                                                                        gpui::rgb(0x0f766e),
+                                                                                        IconName::GitBranch,
+                                                                                    ),
+                                                                                    MiniGraphRefKind::Tag => (
+                                                                                        gpui::rgb(0xb45309),
+                                                                                        IconName::Hash,
+                                                                                    ),
+                                                                                };
+                                                                                h_flex()
+                                                                                    .id(SharedString::from(format!(
+                                                                                        "mini-ref-{commit_index}-{badge_ix}"
+                                                                                    )))
+                                                                                    .h(px(16.))
+                                                                                    .px_1p5()
+                                                                                    .gap_1()
+                                                                                    .min_w(px(36.))
+                                                                                    .max_w(px(220.))
+                                                                                    .flex_shrink(1.)
+                                                                                    .overflow_hidden()
+                                                                                    .rounded_full()
+                                                                                    .bg(bg_color)
+                                                                                    .items_center()
+                                                                                    .child(
+                                                                                        Icon::new(icon)
+                                                                                            .size(IconSize::XSmall)
+                                                                                            .color(Color::Custom(gpui::white())),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .min_w_0()
+                                                                                            .flex_1()
+                                                                                            .overflow_hidden()
+                                                                                            .text_ellipsis()
+                                                                                            .whitespace_nowrap()
+                                                                                            .text_size(px(10.5))
+                                                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                            .text_color(gpui::white())
+                                                                                            .child(ref_name.clone()),
+                                                                                    )
+                                                                                    .when(
+                                                                                        !has_context_menu,
+                                                                                        |pill| {
+                                                                                            pill.tooltip(
+                                                                                                Tooltip::text(
+                                                                                                    ref_name,
+                                                                                                ),
+                                                                                            )
+                                                                                        },
+                                                                                    )
+                                                                            }),
+                                                                    )
+                                                                    .when(hidden_ref_count > 0, |this| {
+                                                                        let hidden_ref_names = ref_badges
+                                                                            [MAX_HISTORY_TAG_CHIPS..]
+                                                                            .iter()
+                                                                            .map(|(_, name)| name.as_ref())
+                                                                            .collect::<Vec<_>>()
+                                                                            .join(", ");
+                                                                        this.child(
+                                                                            Chip::new(format!(
+                                                                                "+{hidden_ref_count}"
+                                                                            ))
+                                                                            .bg_color(
+                                                                                cx.theme()
+                                                                                    .colors()
+                                                                                    .element_active
+                                                                                    .opacity(0.8),
+                                                                            )
+                                                                            .when(!has_context_menu, |chip| {
+                                                                                chip.tooltip(Tooltip::text(
+                                                                                    hidden_ref_names,
+                                                                                ))
+                                                                            }),
+                                                                        )
+                                                                    })
+                                                            },
+                                                        )),
+                                                )
+                                                .when(!formatted_time.is_empty(), |this| {
+                                                    this.child(
+                                                        Label::new(formatted_time)
+                                                            .size(LabelSize::XSmall)
+                                                            .color(Color::Muted)
+                                                            .flex_none(),
+                                                    )
+                                                })
+                                                .when(!has_context_menu, |this| {
+                                                    this.tooltip(move |_, cx| {
+                                                        let meta = if author_for_tooltip.is_empty()
+                                                        {
+                                                            short_sha_for_tooltip.clone()
+                                                        } else {
+                                                            SharedString::from(format!(
+                                                                "{} · {}",
+                                                                author_for_tooltip,
+                                                                short_sha_for_tooltip
+                                                            ))
+                                                        };
+                                                        Tooltip::with_meta(
+                                                            subject_for_tooltip.clone(),
+                                                            None,
+                                                            meta,
+                                                            cx,
+                                                        )
+                                                    })
+                                                })
+                                                .on_mouse_down(gpui::MouseButton::Left, {
+                                                    let git_panel = git_panel.clone();
+                                                    move |_, _, cx| {
+                                                        git_panel
+                                                            .update(cx, |panel, cx| {
+                                                                panel.focused_history_entry =
+                                                                    Some(row_index);
+                                                                panel.history_keyboard_nav = false;
+                                                                cx.notify();
+                                                            })
+                                                            .ok();
+                                                    }
+                                                })
+                                                .on_mouse_down(MouseButton::Right, {
+                                                    let git_panel = git_panel.clone();
+                                                    let repo = repo.clone();
+                                                    move |event, window, cx| {
+                                                        if let Some(repository) = repo.upgrade() {
+                                                            git_panel
+                                                                .update(cx, |panel, cx| {
+                                                                    panel.deploy_history_context_menu_for_repository(
+                                                                        repository,
+                                                                        event.position,
+                                                                        commit_index,
+                                                                        row_index,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                })
+                                                                .ok();
+                                                        }
+                                                        cx.stop_propagation();
+                                                    }
+                                                })
+                                                .on_click({
+                                                    let git_panel = git_panel.clone();
+                                                    let repo = repo.clone();
+                                                    move |_, _, cx| {
+                                                        if let Some(repository) = repo.upgrade() {
+                                                            git_panel
+                                                                .update(cx, |panel, cx| {
+                                                                    panel.toggle_history_commit_expanded(
+                                                                        repository,
+                                                                        commit_sha,
+                                                                        cx,
+                                                                    );
+                                                                })
+                                                                .ok();
+                                                        }
+                                                    }
+                                                })
+                                                .into_any_element()
+                                        }
+                                        MiniGraphRow::CommitFile {
+                                            commit_index,
+                                            commit_sha,
+                                            file,
+                                        } => {
+                                            let commit_index = *commit_index;
+                                            let commit_sha = *commit_sha;
+                                            let is_active = active_history_file
+                                                .as_ref()
+                                                .is_some_and(|(sha, path)| {
+                                                    *sha == commit_sha && *path == file.path
+                                                });
+                                            let is_deleted = file.status.is_deleted();
+                                            let (status_letter, badge_color) =
+                                                vscode_git_status_badge(file.status, cx);
+                                            let full_path: SharedString =
+                                                file.path.as_unix_str().to_string().into();
+                                            let file_path_for_click = file.path.clone();
+                                            let workspace = workspace.clone();
+                                            let repo = repo_weak.clone();
+
+                                            let graph_canvas = {
+                                                let graph_data = graph_data.clone();
+                                                let accents = cx.theme().accents().clone();
+                                                gpui::canvas(
+                                                    |_, _, _| {},
+                                                    move |bounds, _, window, _| {
+                                                        if let Some(graph_data) =
+                                                            graph_data.as_ref()
+                                                        {
+                                                            crate::graph_layout::paint_compact_graph_continuation_row(
+                                                                commit_index,
+                                                                graph_data,
+                                                                &accents,
+                                                                bounds,
+                                                                window,
+                                                            );
+                                                        }
+                                                    },
+                                                )
+                                                .w(graph_width)
+                                                .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
+                                                .flex_shrink_0()
+                                            };
+
+                                            let file_icon = if show_file_icons {
+                                                FileIcons::get_icon(file.path.as_std_path(), cx)
+                                                    .map(Icon::from_path)
+                                                    .unwrap_or_else(|| Icon::new(IconName::File))
+                                                    .size(IconSize::Small)
+                                                    .color(Color::Muted)
+                                            } else {
+                                                Icon::new(IconName::File)
+                                                    .size(IconSize::Small)
+                                                    .color(Color::Muted)
+                                            };
+
+                                            h_flex()
+                                                .id((item_id_prefix.clone(), row_index))
+                                                .cursor_pointer()
+                                                .w_full()
+                                                .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
+                                                .pl_1()
+                                                .pr_2()
+                                                .gap_1()
+                                                .items_center()
+                                                .when(
+                                                    is_focused
+                                                        && is_panel_focused
+                                                        && show_focus_border,
+                                                    |this| {
+                                                        this.border_1().border_color(
+                                                            cx.theme()
+                                                                .colors()
+                                                                .panel_focused_border,
+                                                        )
+                                                    },
+                                                )
+                                                .when_else(
+                                                    is_active,
+                                                    |this| {
+                                                        this.bg(
+                                                            cx.theme().colors().element_selected,
+                                                        )
+                                                    },
+                                                    |this| {
+                                                        this.hover(|s| {
+                                                            s.bg(cx.theme().colors().element_hover)
+                                                        })
+                                                    },
+                                                )
+                                                .child(div().w(px(12.)).flex_none())
+                                                .child(graph_canvas)
+                                                .child(
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .pl_1()
+                                                        .gap_1p5()
+                                                        .items_center()
+                                                        .overflow_hidden()
+                                                        .child(file_icon)
+                                                        .child(
+                                                            Label::new(file.file_name.clone())
+                                                                .size(LabelSize::Small)
+                                                                .when(is_deleted, |label| {
+                                                                    label
+                                                                        .color(Color::Disabled)
+                                                                        .strikethrough()
+                                                                })
+                                                                .single_line(),
+                                                        )
+                                                        .when(!file.dir_path.is_empty(), |this| {
+                                                            this.child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .overflow_hidden()
+                                                                    .child(
+                                                                        Label::new(
+                                                                            file.dir_path.clone(),
+                                                                        )
+                                                                        .size(LabelSize::XSmall)
+                                                                        .color(Color::Muted)
+                                                                        .truncate(),
+                                                                    ),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .w(px(14.))
+                                                        .text_right()
+                                                        .text_size(px(11.))
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .text_color(badge_color)
+                                                        .child(status_letter),
+                                                )
+                                                .when(!has_context_menu, |this| {
+                                                    this.tooltip(Tooltip::text(full_path))
+                                                })
+                                                .on_mouse_down(gpui::MouseButton::Left, {
+                                                    let git_panel = git_panel.clone();
+                                                    move |_, _, cx| {
+                                                        git_panel
+                                                            .update(cx, |panel, cx| {
+                                                                panel.focused_history_entry =
+                                                                    Some(row_index);
+                                                                panel.history_keyboard_nav = false;
+                                                                cx.notify();
+                                                            })
+                                                            .ok();
+                                                    }
+                                                })
+                                                .on_click(move |_, window, cx| {
+                                                    CommitView::open(
+                                                        commit_sha.to_string(),
+                                                        repo.clone(),
+                                                        workspace.clone(),
+                                                        CommitViewOptions {
+                                                            file_filter: Some(
+                                                                file_path_for_click.clone(),
+                                                            ),
+                                                            ..Default::default()
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })
+                                                .into_any_element()
+                                        }
+                                        MiniGraphRow::CommitFilesLoading { commit_index, .. }
+                                        | MiniGraphRow::CommitFilesEmpty { commit_index, .. }
+                                        | MiniGraphRow::CommitFilesError { commit_index, .. } => {
+                                            let commit_index = *commit_index;
+                                            let message: SharedString = match row {
+                                                MiniGraphRow::CommitFilesLoading { .. } => {
+                                                    localization::localized_str!("Loading…").into()
+                                                }
+                                                MiniGraphRow::CommitFilesEmpty { .. } => {
+                                                    localization::localized_str!("No changed files")
+                                                        .into()
+                                                }
+                                                MiniGraphRow::CommitFilesError {
+                                                    error, ..
+                                                } => error.clone(),
+                                                _ => unreachable!(),
+                                            };
+
+                                            let graph_canvas = {
+                                                let graph_data = graph_data.clone();
+                                                let accents = cx.theme().accents().clone();
+                                                gpui::canvas(
+                                                    |_, _, _| {},
+                                                    move |bounds, _, window, _| {
+                                                        if let Some(graph_data) =
+                                                            graph_data.as_ref()
+                                                        {
+                                                            crate::graph_layout::paint_compact_graph_continuation_row(
+                                                                commit_index,
+                                                                graph_data,
+                                                                &accents,
+                                                                bounds,
+                                                                window,
+                                                            );
+                                                        }
+                                                    },
+                                                )
+                                                .w(graph_width)
+                                                .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
+                                                .flex_shrink_0()
+                                            };
+
+                                            h_flex()
+                                                .id((item_id_prefix.clone(), row_index))
+                                                .w_full()
+                                                .h(crate::graph_layout::COMPACT_ROW_HEIGHT)
+                                                .pl_1()
+                                                .pr_2()
+                                                .gap_1()
+                                                .items_center()
+                                                .child(div().w(px(12.)).flex_none())
+                                                .child(graph_canvas)
+                                                .child(
+                                                    div().flex_1().min_w_0().pl_1().child(
+                                                        Label::new(message)
+                                                            .size(LabelSize::XSmall)
+                                                            .color(Color::Muted)
                                                             .truncate(),
                                                     ),
                                                 )
-                                                .children((!ref_badges.is_empty()).then(|| {
-                                                    let hidden_ref_count = ref_badges
-                                                        .len()
-                                                        .saturating_sub(MAX_HISTORY_TAG_CHIPS);
-                                                    h_flex()
-                                                        .gap_1()
-                                                        .min_w_0()
-                                                        .flex_shrink_0()
-                                                        .max_w(relative(0.55))
-                                                        .overflow_hidden()
-                                                        .children(
-                                                            ref_badges
-                                                                .iter()
-                                                                .take(MAX_HISTORY_TAG_CHIPS)
-                                                                .enumerate()
-                                                                .map(|(badge_ix, (kind, ref_name))| {
-                                                                    let ref_name = ref_name.clone();
-                                                                    let (bg_color, icon) = match kind {
-                                                                        MiniGraphRefKind::HeadBranch => (
-                                                                            gpui::rgb(0x007acc),
-                                                                            IconName::GitBranch,
-                                                                        ),
-                                                                        MiniGraphRefKind::RemoteBranch => (
-                                                                            gpui::rgb(0x7c3aed),
-                                                                            IconName::ArrowUpRight,
-                                                                        ),
-                                                                        MiniGraphRefKind::LocalBranch => (
-                                                                            gpui::rgb(0x0f766e),
-                                                                            IconName::GitBranch,
-                                                                        ),
-                                                                        MiniGraphRefKind::Tag => (
-                                                                            gpui::rgb(0xb45309),
-                                                                            IconName::Hash,
-                                                                        ),
-                                                                    };
-                                                                    h_flex()
-                                                                        .id(SharedString::from(format!(
-                                                                            "mini-ref-{index}-{badge_ix}"
-                                                                        )))
-                                                                        .h(px(16.))
-                                                                        .px_1p5()
-                                                                        .gap_1()
-                                                                        .min_w(px(36.))
-                                                                        .max_w(px(220.))
-                                                                        .flex_shrink(1.)
-                                                                        .overflow_hidden()
-                                                                        .rounded_full()
-                                                                        .bg(bg_color)
-                                                                        .items_center()
-                                                                        .child(
-                                                                            Icon::new(icon)
-                                                                                .size(IconSize::XSmall)
-                                                                                .color(Color::Custom(gpui::white())),
-                                                                        )
-                                                                        .child(
-                                                                            div()
-                                                                                .min_w_0()
-                                                                                .flex_1()
-                                                                                .overflow_hidden()
-                                                                                .text_ellipsis()
-                                                                                .whitespace_nowrap()
-                                                                                .text_size(px(10.5))
-                                                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                                                .text_color(gpui::white())
-                                                                                .child(ref_name.clone()),
-                                                                        )
-                                                                        .when(
-                                                                            !has_context_menu,
-                                                                            |pill| {
-                                                                                pill.tooltip(
-                                                                                    Tooltip::text(
-                                                                                        ref_name,
-                                                                                    ),
-                                                                                )
-                                                                            },
-                                                                        )
-                                                                }),
-                                                        )
-                                                        .when(hidden_ref_count > 0, |this| {
-                                                            let hidden_ref_names = ref_badges
-                                                                [MAX_HISTORY_TAG_CHIPS..]
-                                                                .iter()
-                                                                .map(|(_, name)| name.as_ref())
-                                                                .collect::<Vec<_>>()
-                                                                .join(", ");
-                                                            this.child(
-                                                                Chip::new(format!(
-                                                                    "+{hidden_ref_count}"
-                                                                ))
-                                                                .bg_color(
-                                                                    cx.theme()
-                                                                        .colors()
-                                                                        .element_active
-                                                                        .opacity(0.8),
-                                                                )
-                                                                .when(!has_context_menu, |chip| {
-                                                                    chip.tooltip(Tooltip::text(
-                                                                        hidden_ref_names,
-                                                                    ))
-                                                                }),
-                                                            )
-                                                        })
-                                                })),
-                                        )
-                                        .when(!formatted_time.is_empty(), |this| {
-                                            this.child(
-                                                Label::new(formatted_time)
-                                                    .size(LabelSize::XSmall)
-                                                    .color(Color::Muted)
-                                                    .flex_none(),
-                                            )
-                                        })
-                                        .when(!has_context_menu, |this| {
-                                            this.tooltip(move |_, cx| {
-                                                let meta = if author_for_tooltip.is_empty() {
-                                                    short_sha_for_tooltip.clone()
-                                                } else {
-                                                    SharedString::from(format!(
-                                                        "{} · {}",
-                                                        author_for_tooltip,
-                                                        short_sha_for_tooltip
-                                                    ))
-                                                };
-                                                Tooltip::with_meta(
-                                                    subject_for_tooltip.clone(),
-                                                    None,
-                                                    meta,
-                                                    cx,
-                                                )
-                                            })
-                                        })
-                                        .on_mouse_down(gpui::MouseButton::Left, {
-                                            let git_panel = git_panel.clone();
-                                            move |_, _, cx| {
-                                                git_panel
-                                                    .update(cx, |panel, cx| {
-                                                        panel.focused_history_entry = Some(index);
-                                                        panel.history_keyboard_nav = false;
-                                                        cx.notify();
-                                                    })
-                                                    .ok();
-                                            }
-                                        })
-                                        .on_mouse_down(MouseButton::Right, {
-                                            let git_panel = git_panel.clone();
-                                            let repo = repo.clone();
-                                            move |event, window, cx| {
-                                                if let Some(repository) = repo.upgrade() {
-                                                    git_panel
-                                                        .update(cx, |panel, cx| {
-                                                            panel.deploy_history_context_menu_for_repository(
-                                                                repository,
-                                                                event.position,
-                                                                index,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        })
-                                                        .ok();
-                                                }
-                                                cx.stop_propagation();
-                                            }
-                                        })
-                                        .on_click(move |_, window, cx| {
-                                            CommitView::open(
-                                                sha_for_click.clone(),
-                                                repo.clone(),
-                                                workspace.clone(),
-                                                Default::default(),
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                        .into_any_element()
+                                                .into_any_element()
+                                        }
+                                    }
                                 })
                                 .collect()
                         }
@@ -11635,6 +12228,133 @@ impl GitPanel {
         cx.notify();
     }
 
+    fn show_multi_repo_toast(&self, message: impl Into<String>, cx: &mut App) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        struct MultiRepoBatchToast;
+        let msg: String = message.into();
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_toast(
+                workspace::Toast::new(
+                    workspace::notifications::NotificationId::unique::<MultiRepoBatchToast>(),
+                    msg,
+                ),
+                cx,
+            );
+        });
+    }
+
+    fn fetch_all_repositories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let repos = self.sorted_repositories(cx);
+        if repos.is_empty() {
+            return;
+        }
+        let total = repos.len();
+        let this = cx.weak_entity();
+        self.show_multi_repo_toast(format!("正在 Fetch {total} 个仓库…"), cx);
+        window
+            .spawn(cx, async move |cx| {
+                let mut ok_count = 0usize;
+                let mut err_count = 0usize;
+                for repo in repos {
+                    let askpass = this.update_in(cx, |this, window, cx| {
+                        this.askpass_delegate("git fetch --all", window, cx)
+                    })?;
+                    let fetch_task = repo.update(cx, |repo, cx| {
+                        repo.fetch(FetchOptions::All, Some(askpass), cx)
+                    });
+                    match fetch_task.await {
+                        Ok(Ok(_)) => ok_count += 1,
+                        Ok(Err(err)) => {
+                            log::error!("fetch_all_repositories failed: {err:#}");
+                            err_count += 1;
+                        }
+                        Err(err) => {
+                            log::error!("fetch_all_repositories task canceled: {err:#}");
+                            err_count += 1;
+                        }
+                    }
+                }
+                let _ = this.update(cx, |this, cx| {
+                    if err_count == 0 {
+                        this.show_multi_repo_toast(
+                            format!("全部 Fetch 完成：{ok_count}/{total} 成功"),
+                            cx,
+                        );
+                    } else {
+                        this.show_multi_repo_toast(
+                            format!("全部 Fetch 完成：{ok_count} 成功，{err_count} 失败"),
+                            cx,
+                        );
+                    }
+                });
+                anyhow::Ok(())
+            })
+            .detach();
+    }
+
+    fn pull_all_repositories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let repos = self.sorted_repositories(cx);
+        if repos.is_empty() {
+            return;
+        }
+        let total = repos.len();
+        let this = cx.weak_entity();
+        self.show_multi_repo_toast(format!("正在 Pull {total} 个仓库…"), cx);
+        window
+            .spawn(cx, async move |cx| {
+                let mut ok_count = 0usize;
+                let mut skipped_count = 0usize;
+                let mut err_count = 0usize;
+                for repo in repos {
+                    let branch_and_remote = repo.read_with(cx, |repo, _| {
+                        let branch = repo.branch.clone()?;
+                        let remote_name = branch
+                            .upstream
+                            .as_ref()
+                            .and_then(|u| u.remote_name().map(|n| n.to_string().into()))?;
+                        let branch_name = branch
+                            .upstream
+                            .is_none()
+                            .then(|| branch.name().to_owned().into());
+                        Some((branch_name, remote_name))
+                    });
+                    let Some((branch_name, remote_name)) = branch_and_remote else {
+                        skipped_count += 1;
+                        continue;
+                    };
+                    let askpass = this.update_in(cx, |this, window, cx| {
+                        this.askpass_delegate(format!("git pull {remote_name}"), window, cx)
+                    })?;
+                    let pull_task = repo.update(cx, |repo, cx| {
+                        repo.pull(branch_name, remote_name, false, askpass, cx)
+                    });
+                    match pull_task.await {
+                        Ok(Ok(_)) => ok_count += 1,
+                        Ok(Err(err)) => {
+                            log::error!("pull_all_repositories failed: {err:#}");
+                            err_count += 1;
+                        }
+                        Err(err) => {
+                            log::error!("pull_all_repositories task canceled: {err:#}");
+                            err_count += 1;
+                        }
+                    }
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.show_multi_repo_toast(
+                        format!(
+                            "全部 Pull 完成：{ok_count} 成功，{skipped_count} 跳过，{err_count} 失败"
+                        ),
+                        cx,
+                    );
+                });
+                anyhow::Ok(())
+            })
+            .detach();
+    }
+
     fn toggle_pin_dirty_repositories(&mut self, cx: &mut Context<Self>) {
         self.multi_repo_state.pin_dirty_repositories = !self.multi_repo_state.pin_dirty_repositories;
         self.persist_multi_repo_state(cx);
@@ -12165,14 +12885,10 @@ impl GitPanel {
         repository: Entity<Repository>,
         depth: usize,
         linked_worktree_count: usize,
+        disambiguated_names: &HashMap<RepositoryId, SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let disambiguated_names = if depth == 0 {
-            Some(self.project.read(cx).git_store().read(cx).display_names(cx))
-        } else {
-            None
-        };
         let repository_state = repository.read(cx);
         let repository_key = Self::repository_key(repository_state);
         let is_linked_worktree = repository_state.is_linked_worktree();
@@ -12181,9 +12897,9 @@ impl GitPanel {
             .to_string_lossy()
             .into_owned()
             .into();
-        let display_name = disambiguated_names
-            .as_ref()
-            .and_then(|names| names.get(&repository_state.id))
+        let display_name = (depth == 0)
+            .then(|| disambiguated_names.get(&repository_state.id))
+            .flatten()
             .map(|name| SharedString::from(name.trim_end_matches('/').to_owned()))
             .unwrap_or_else(|| {
                 SharedString::from(
@@ -13154,6 +13870,7 @@ impl GitPanel {
         repository: Entity<Repository>,
         depth: usize,
         linked_worktree_count: usize,
+        disambiguated_names: &HashMap<RepositoryId, SharedString>,
         show_entries: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -13183,6 +13900,7 @@ impl GitPanel {
                 repository.clone(),
                 depth,
                 linked_worktree_count,
+                disambiguated_names,
                 window,
                 cx,
             ))
@@ -13384,6 +14102,8 @@ impl Render for GitPanel {
                             let hidden_count = hidden_repos.len();
                             let git_panel = cx.weak_entity();
                             let grouped_repositories = self.grouped_repositories(cx);
+                            let disambiguated_names =
+                                self.project.read(cx).git_store().read(cx).display_names(cx);
                             this.child(
                                 v_flex()
                                     .id("repository-list")
@@ -13401,6 +14121,7 @@ impl Render for GitPanel {
                                             group.primary,
                                             0,
                                             linked_worktree_count,
+                                            &disambiguated_names,
                                             true,
                                             window,
                                             cx,
@@ -13423,6 +14144,7 @@ impl Render for GitPanel {
                                                                 worktree,
                                                                 1,
                                                                 0,
+                                                                &disambiguated_names,
                                                                 true,
                                                                 window,
                                                                 cx,
@@ -15699,6 +16421,150 @@ mod tests {
                 .read_with(&test.cx, |panel, _| panel.history_keyboard_nav),
             "focusing the panel after keyboard input should show the focus border"
         );
+    }
+
+    #[gpui::test]
+    async fn test_mini_graph_expand_commit_and_open_single_file_diff(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (mut test, [latest_sha, middle_sha, _]) = history_panel_with_commits(cx).await;
+        let repository = test
+            .panel
+            .read_with(&test.cx, |panel, _| panel.active_repository.clone().unwrap());
+        let repo_id = test.cx.read(|cx| repository.read(cx).id);
+
+        // Initially 3 commit rows and no CommitView open.
+        test.panel.read_with(&test.cx, |panel, cx| {
+            assert_eq!(panel.active_mini_graph_rows(cx).len(), 3);
+        });
+        assert!(
+            test.workspace
+                .read_with(&test.cx, |workspace, cx| workspace
+                    .active_item_as::<CommitView>(cx))
+                .is_none()
+        );
+
+        // Expanding a commit with no files shows CommitFilesEmpty without opening CommitView.
+        test.panel.update(&mut test.cx, |panel, cx| {
+            panel.toggle_history_commit_expanded(repository.clone(), latest_sha, cx);
+        });
+        test.cx.run_until_parked();
+        assert!(
+            test.workspace
+                .read_with(&test.cx, |workspace, cx| workspace
+                    .active_item_as::<CommitView>(cx))
+                .is_none(),
+            "expanding a commit node should not open CommitView"
+        );
+        test.panel.read_with(&test.cx, |panel, cx| {
+            let rows = panel.active_mini_graph_rows(cx);
+            assert_eq!(rows.len(), 4);
+            assert!(matches!(rows[1], MiniGraphRow::CommitFilesEmpty { .. }));
+        });
+        // Collapse latest_sha back.
+        test.panel.update(&mut test.cx, |panel, cx| {
+            panel.toggle_history_commit_expanded(repository.clone(), latest_sha, cx);
+        });
+
+        // Seed changed files for middle_sha and expand it.
+        let file_a = RepoPath::new("src/main.rs").unwrap();
+        let file_b = RepoPath::new("README.md").unwrap();
+        test.panel.update(&mut test.cx, |panel, cx| {
+            panel.history_commit_files.insert(
+                (repo_id, middle_sha),
+                CommitFilesState::Loaded(Rc::from([
+                    MiniGraphCommitFile {
+                        path: file_a.clone(),
+                        file_name: "main.rs".into(),
+                        dir_path: "src".into(),
+                        status: FileStatus::Tracked(TrackedStatus {
+                            index_status: StatusCode::Modified,
+                            worktree_status: StatusCode::Unmodified,
+                        }),
+                    },
+                    MiniGraphCommitFile {
+                        path: file_b.clone(),
+                        file_name: "README.md".into(),
+                        dir_path: "".into(),
+                        status: FileStatus::Tracked(TrackedStatus {
+                            index_status: StatusCode::Added,
+                            worktree_status: StatusCode::Unmodified,
+                        }),
+                    },
+                ])),
+            );
+            panel.toggle_history_commit_expanded(repository.clone(), middle_sha, cx);
+        });
+        test.cx.run_until_parked();
+
+        assert!(
+            test.workspace
+                .read_with(&test.cx, |workspace, cx| workspace
+                    .active_item_as::<CommitView>(cx))
+                .is_none(),
+            "expanding a commit with files should still not open CommitView"
+        );
+
+        test.panel.read_with(&test.cx, |panel, cx| {
+            let rows = panel.active_mini_graph_rows(cx);
+            assert_eq!(rows.len(), 5);
+            assert!(matches!(
+                &rows[0],
+                MiniGraphRow::Commit { entry, is_expanded: false, .. } if entry.sha == latest_sha
+            ));
+            assert!(matches!(
+                &rows[1],
+                MiniGraphRow::Commit { entry, is_expanded: true, .. } if entry.sha == middle_sha
+            ));
+            assert!(matches!(
+                &rows[2],
+                MiniGraphRow::CommitFile { commit_sha, file, .. }
+                    if *commit_sha == middle_sha && file.path == file_a
+            ));
+            assert!(matches!(
+                &rows[3],
+                MiniGraphRow::CommitFile { commit_sha, file, .. }
+                    if *commit_sha == middle_sha && file.path == file_b
+            ));
+        });
+
+        // Clicking a file row opens a CommitView filtered to that specific file.
+        test.panel.update_in(&mut test.cx, |panel, window, cx| {
+            panel.open_history_commit_file(
+                repository.downgrade(),
+                middle_sha,
+                file_a.clone(),
+                window,
+                cx,
+            );
+        });
+        test.cx.run_until_parked();
+
+        let commit_view = test
+            .workspace
+            .read_with(&test.cx, |workspace, cx| {
+                workspace.active_item_as::<CommitView>(cx)
+            })
+            .expect("clicking a file row should open CommitView");
+        commit_view.read_with(&test.cx, |view, _| {
+            assert_eq!(view.commit_sha().as_ref(), middle_sha.to_string());
+            assert_eq!(view.file_filter(), Some(&file_a));
+        });
+        test.panel.read_with(&test.cx, |panel, _| {
+            assert_eq!(
+                panel.active_history_file,
+                Some((middle_sha, file_a.clone()))
+            );
+            assert_eq!(panel.focused_history_entry, Some(2));
+        });
+
+        // Collapsing the commit hides its child file rows again.
+        test.panel.update(&mut test.cx, |panel, cx| {
+            panel.toggle_history_commit_expanded(repository.clone(), middle_sha, cx);
+        });
+        test.panel.read_with(&test.cx, |panel, cx| {
+            assert_eq!(panel.active_mini_graph_rows(cx).len(), 3);
+        });
     }
 
     #[test]

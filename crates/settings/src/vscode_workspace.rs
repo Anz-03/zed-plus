@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -47,6 +48,264 @@ pub fn is_code_workspace_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("code-workspace"))
+}
+
+pub fn is_vscode_settings_path(path: &Path) -> bool {
+    let mut components = path.components().rev();
+    matches!(
+        (components.next(), components.next()),
+        (
+            Some(Component::Normal(file)),
+            Some(Component::Normal(dir)),
+        ) if file.eq_ignore_ascii_case("settings.json") && dir.eq_ignore_ascii_case(".vscode")
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VsCodeSettingStatus {
+    Active,
+    OverriddenByZed,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VsCodeKeyDiagnostic {
+    pub key: String,
+    pub status: VsCodeSettingStatus,
+    pub key_range: Range<usize>,
+}
+
+/// Checks whether every leaf value populated by `mapped` is also explicitly
+/// present in `zed_settings` (meaning `.zed/settings.json` overrides it).
+fn json_value_is_overridden(mapped: &serde_json::Value, zed_settings: &serde_json::Value) -> bool {
+    match (mapped, zed_settings) {
+        (serde_json::Value::Object(m_map), serde_json::Value::Object(z_map)) => {
+            if m_map.is_empty() {
+                return false;
+            }
+            m_map.iter().all(|(k, v)| {
+                z_map
+                    .get(k)
+                    .is_some_and(|zv| json_value_is_overridden(v, zv))
+            })
+        }
+        (serde_json::Value::Object(_), _) => false,
+        _ => true,
+    }
+}
+
+fn is_empty_json_object(value: &serde_json::Value) -> bool {
+    matches!(value, serde_json::Value::Object(map) if map.is_empty())
+}
+
+/// Scans JSONC text and returns `(key, byte_range_of_quoted_key)` for all keys
+/// inside either the root object (`nested_object_key == None`) or a named
+/// top-level object such as `"settings"` (`nested_object_key == Some("settings")`).
+fn scan_jsonc_object_keys(
+    source: &str,
+    nested_object_key: Option<&str>,
+) -> Vec<(String, Range<usize>)> {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut depth: usize = 0;
+    let mut expect_key = false;
+    let mut in_target_object = nested_object_key.is_none();
+    let mut target_depth: usize = 1;
+    let mut pending_root_key: Option<String> = None;
+    let mut results = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        // Line comment
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        // String literal
+        if b == b'"' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            let end = i;
+            if expect_key {
+                let raw_slice = &source[start..end];
+                let decoded = serde_json::from_str::<String>(raw_slice)
+                    .unwrap_or_else(|_| source[start + 1..end.saturating_sub(1)].to_string());
+                if nested_object_key.is_some() && depth == 1 {
+                    pending_root_key = Some(decoded);
+                } else if in_target_object && depth == target_depth {
+                    results.push((decoded, start..end));
+                }
+                expect_key = false;
+            }
+            continue;
+        }
+        match b {
+            b'{' => {
+                if nested_object_key.is_some() && depth == 1 {
+                    if pending_root_key.as_deref() == nested_object_key {
+                        in_target_object = true;
+                        target_depth = 2;
+                    }
+                    pending_root_key = None;
+                }
+                depth += 1;
+                if in_target_object && depth == target_depth {
+                    expect_key = true;
+                } else if nested_object_key.is_some() && depth == 1 {
+                    expect_key = true;
+                } else {
+                    expect_key = false;
+                }
+            }
+            b'}' => {
+                if in_target_object && depth == target_depth && nested_object_key.is_some() {
+                    in_target_object = false;
+                }
+                depth = depth.saturating_sub(1);
+                expect_key = false;
+            }
+            b',' => {
+                if (in_target_object && depth == target_depth)
+                    || (nested_object_key.is_some() && depth == 1)
+                {
+                    expect_key = true;
+                }
+            }
+            b':' => {
+                expect_key = false;
+            }
+            b'[' | b']' => {
+                if nested_object_key.is_some() && depth == 1 {
+                    pending_root_key = None;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    results
+}
+
+/// Returns the subset of `mapped` that differs from `baseline`.
+fn json_diff(
+    mapped: &serde_json::Value,
+    baseline: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    if mapped == baseline {
+        return None;
+    }
+    match (mapped, baseline) {
+        (serde_json::Value::Object(m_map), serde_json::Value::Object(b_map)) => {
+            let mut out = serde_json::Map::new();
+            for (k, mv) in m_map {
+                let diff = match b_map.get(k) {
+                    Some(bv) => json_diff(mv, bv),
+                    None => Some(mv.clone()),
+                };
+                if let Some(d) = diff {
+                    out.insert(k.clone(), d);
+                }
+            }
+            if out.is_empty() {
+                None
+            } else {
+                Some(serde_json::Value::Object(out))
+            }
+        }
+        _ => Some(mapped.clone()),
+    }
+}
+
+/// Diagnoses each VS Code setting key in `.vscode/settings.json` or the
+/// `"settings"` section of a `.code-workspace` file using the exact same
+/// `VsCodeSettings` converter that Zed+ uses at runtime.
+pub fn diagnose_vscode_settings_str(
+    content: &str,
+    is_code_workspace: bool,
+    zed_settings_json: Option<&str>,
+) -> Vec<VsCodeKeyDiagnostic> {
+    let Ok(root_val) = parse_json_with_comments::<serde_json::Value>(content) else {
+        return Vec::new();
+    };
+    let settings_obj = if is_code_workspace {
+        root_val.get("settings").and_then(|v| v.as_object())
+    } else {
+        root_val.as_object()
+    };
+    let Some(settings_obj) = settings_obj else {
+        return Vec::new();
+    };
+
+    let baseline = VsCodeSettings::from_str("{}", crate::vscode_import::VsCodeSettingsSource::VsCode)
+        .ok()
+        .and_then(|vs| serde_json::to_value(vs.settings_content()).ok())
+        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+
+    let zed_val: Option<serde_json::Value> =
+        zed_settings_json.and_then(|raw| parse_json_with_comments(raw).ok());
+
+    let nested_key = is_code_workspace.then_some("settings");
+    let key_ranges = scan_jsonc_object_keys(content, nested_key);
+
+    key_ranges
+        .into_iter()
+        .filter_map(|(key, key_range)| {
+            let value = settings_obj.get(&key)?;
+            let mut single = serde_json::Map::new();
+            single.insert(key.clone(), value.clone());
+            let status = match serde_json::to_string(&single)
+                .ok()
+                .and_then(|raw| {
+                    VsCodeSettings::from_str(&raw, crate::vscode_import::VsCodeSettingsSource::VsCode)
+                        .ok()
+                })
+                .and_then(|vs| serde_json::to_value(vs.settings_content()).ok())
+                .and_then(|mapped| json_diff(&mapped, &baseline))
+            {
+                None => VsCodeSettingStatus::Unsupported,
+                Some(diff) if is_empty_json_object(&diff) => VsCodeSettingStatus::Unsupported,
+                Some(diff) => {
+                    if zed_val
+                        .as_ref()
+                        .is_some_and(|zv| json_value_is_overridden(&diff, zv))
+                    {
+                        VsCodeSettingStatus::OverriddenByZed
+                    } else {
+                        VsCodeSettingStatus::Active
+                    }
+                }
+            };
+            Some(VsCodeKeyDiagnostic {
+                key,
+                status,
+                key_range,
+            })
+        })
+        .collect()
 }
 
 fn normalize_path(path: &Path) -> PathBuf {
@@ -268,5 +527,47 @@ mod tests {
             serde_json::json!(["-std=c++20", "-I/tmp/ws/repo_core/include"])
         );
         assert!(parsed.tasks_json.unwrap().contains("/tmp/ws/repo_core/build"));
+    }
+
+    #[test]
+    fn test_diagnose_vscode_settings_statuses() {
+        let vscode_json = r#"{
+            // comment
+            "editor.tabSize": 2,
+            "clangd.path": "/opt/homebrew/opt/llvm/bin/clangd",
+            "some.totally.unknown.setting": true
+        }"#;
+        let zed_json = r#"{
+            "tab_size": 4
+        }"#;
+        let diagnostics = diagnose_vscode_settings_str(vscode_json, false, Some(zed_json));
+        assert_eq!(diagnostics.len(), 3);
+        assert_eq!(diagnostics[0].key, "editor.tabSize");
+        assert_eq!(diagnostics[0].status, VsCodeSettingStatus::OverriddenByZed);
+        assert_eq!(
+            &vscode_json[diagnostics[0].key_range.clone()],
+            "\"editor.tabSize\""
+        );
+        assert_eq!(diagnostics[1].key, "clangd.path");
+        assert_eq!(diagnostics[1].status, VsCodeSettingStatus::Active);
+        assert_eq!(diagnostics[2].key, "some.totally.unknown.setting");
+        assert_eq!(diagnostics[2].status, VsCodeSettingStatus::Unsupported);
+    }
+
+    #[test]
+    fn test_diagnose_code_workspace_settings_section() {
+        let workspace_json = r#"{
+            "folders": [{ "path": "." }],
+            "settings": {
+                "clangd.arguments": ["--header-insertion=never"],
+                "fake.unsupported": 123
+            }
+        }"#;
+        let diagnostics = diagnose_vscode_settings_str(workspace_json, true, None);
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].key, "clangd.arguments");
+        assert_eq!(diagnostics[0].status, VsCodeSettingStatus::Active);
+        assert_eq!(diagnostics[1].key, "fake.unsupported");
+        assert_eq!(diagnostics[1].status, VsCodeSettingStatus::Unsupported);
     }
 }

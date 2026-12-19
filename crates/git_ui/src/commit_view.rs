@@ -219,6 +219,10 @@ impl CommitView {
         &self.repository
     }
 
+    pub(crate) fn file_filter(&self) -> Option<&RepoPath> {
+        self.file_filter.as_ref()
+    }
+
     fn open_with_options(
         commit_sha: String,
         repo: WeakEntity<Repository>,
@@ -270,6 +274,7 @@ impl CommitView {
                         });
 
                         let pane = workspace.active_pane();
+                        let requested_file_filter = commit_view.read(cx).file_filter.clone();
                         pane.update(cx, |pane, cx| {
                             let ix = pane.items().position(|item| {
                                 let commit_view = item.downcast::<CommitView>();
@@ -283,15 +288,19 @@ impl CommitView {
                                     .find(|view| view.read(cx).commit.sha == commit_sha)
                                     .unwrap();
 
-                                pane.remove_item(existing.item_id(), false, false, window, cx);
-                                pane.add_item(
-                                    Box::new(commit_view),
-                                    true,
-                                    true,
-                                    Some(ix),
-                                    window,
-                                    cx,
-                                );
+                                if existing.read(cx).file_filter == requested_file_filter {
+                                    pane.activate_item(ix, true, true, window, cx);
+                                } else {
+                                    pane.remove_item(existing.item_id(), false, false, window, cx);
+                                    pane.add_item(
+                                        Box::new(commit_view),
+                                        true,
+                                        true,
+                                        Some(ix),
+                                        window,
+                                        cx,
+                                    );
+                                }
                             } else {
                                 pane.add_item(Box::new(commit_view), true, true, None, window, cx);
                             }
@@ -1337,6 +1346,9 @@ impl Item for CommitView {
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         let short_sha = self.commit.sha.get(0..7).unwrap_or(&*self.commit.sha);
+        if let Some(file_name) = self.file_filter.as_ref().and_then(|path| path.file_name()) {
+            return format!("{file_name} ({short_sha})").into();
+        }
         let subject = truncate_and_trailoff(self.commit.message.split('\n').next().unwrap(), 20);
         format!("{short_sha} — {subject}").into()
     }

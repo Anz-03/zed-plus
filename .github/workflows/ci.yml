@@ -1,0 +1,47 @@
+name: Zed+ CI (Check & Tests)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+jobs:
+  check-zed-plus-crates:
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: brew install cmake ninja pkg-config
+
+      - name: Setup Rust toolchain
+        run: rustup show
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Check core Zed+ crates
+        run: |
+          cargo check \
+            -p settings \
+            -p workspace \
+            -p git_ui \
+            -p search \
+            -p markdown_preview \
+            -p tabular_data_preview
+
+      - name: Run unit tests for core Zed+ crates
+        run: |
+          cargo test --lib -p settings vscode_workspace
+          cargo test --lib -p tabular_data_preview sorting_by_column
+          cargo test --lib -p git_ui graph_layout

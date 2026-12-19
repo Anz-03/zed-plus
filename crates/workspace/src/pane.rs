@@ -557,12 +557,14 @@ impl Pane {
             None
         };
 
+        let toolbar = cx.new(|_| Toolbar::new());
         let subscriptions = vec![
             cx.on_focus(&focus_handle, window, Pane::focus_in),
             cx.on_focus_in(&focus_handle, window, Pane::focus_in),
             cx.on_focus_out(&focus_handle, window, Pane::focus_out),
             cx.observe_global_in::<SettingsStore>(window, Self::settings_changed),
             cx.subscribe(&project, Self::project_events),
+            cx.observe(&toolbar, |_, _, cx| cx.notify()),
         ];
 
         let handle = cx.entity().downgrade();
@@ -592,7 +594,7 @@ impl Pane {
                 next_timestamp,
                 preview_item_id: None,
             }))),
-            toolbar: cx.new(|_| Toolbar::new()),
+            toolbar,
             tab_bar_scroll_handle: ScrollHandle::new(),
             suppress_scroll: false,
             drag_split_direction: None,
@@ -1435,28 +1437,12 @@ impl Pane {
         self.items.get(ix).map(|i| i.as_ref())
     }
 
-    pub fn toggle_zoom(&mut self, _: &ToggleZoom, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_toggle_zoom {
-            cx.propagate();
-        } else if self.zoomed {
-            cx.emit(Event::ZoomOut);
-        } else if !self.items.is_empty() {
-            if !self.focus_handle.contains_focused(window, cx) {
-                cx.focus_self(window);
-            }
-            cx.emit(Event::ZoomIn);
-        }
+    pub fn toggle_zoom(&mut self, _: &ToggleZoom, _window: &mut Window, _cx: &mut Context<Self>) {
+        // Full-screen / pane zoom mode is intentionally disabled.
     }
 
-    pub fn zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_toggle_zoom {
-            cx.propagate();
-        } else if !self.zoomed && !self.items.is_empty() {
-            if !self.focus_handle.contains_focused(window, cx) {
-                cx.focus_self(window);
-            }
-            cx.emit(Event::ZoomIn);
-        }
+    pub fn zoom_in(&mut self, _: &ZoomIn, _window: &mut Window, _cx: &mut Context<Self>) {
+        // Full-screen / pane zoom mode is intentionally disabled.
     }
 
     pub fn zoom_out(&mut self, _: &ZoomOut, _window: &mut Window, cx: &mut Context<Self>) {
@@ -3289,6 +3275,58 @@ impl Pane {
                             );
                         }
 
+                        {
+                            let (can_clone, can_split_move) = {
+                                let pane_ref = pane.read(cx);
+                                match pane_ref.item_for_index(ix) {
+                                    Some(item) if item.can_split(cx) => (true, false),
+                                    Some(_) => (false, pane_ref.items_len() > 1),
+                                    None => (false, false),
+                                }
+                            };
+                            if can_clone || can_split_move {
+                                let split_mode = if can_split_move {
+                                    SplitMode::MovePane
+                                } else {
+                                    SplitMode::ClonePane
+                                };
+                                menu = menu
+                                    .separator()
+                                    .entry(
+                                        localization::localized_str!("Split Right"),
+                                        Some(SplitRight { mode: split_mode }.boxed_clone()),
+                                        window.handler_for(&pane, move |pane, window, cx| {
+                                            pane.activate_item(ix, true, true, window, cx);
+                                            pane.split(SplitDirection::Right, split_mode, window, cx);
+                                        }),
+                                    )
+                                    .entry(
+                                        localization::localized_str!("Split Left"),
+                                        Some(SplitLeft { mode: split_mode }.boxed_clone()),
+                                        window.handler_for(&pane, move |pane, window, cx| {
+                                            pane.activate_item(ix, true, true, window, cx);
+                                            pane.split(SplitDirection::Left, split_mode, window, cx);
+                                        }),
+                                    )
+                                    .entry(
+                                        localization::localized_str!("Split Up"),
+                                        Some(SplitUp { mode: split_mode }.boxed_clone()),
+                                        window.handler_for(&pane, move |pane, window, cx| {
+                                            pane.activate_item(ix, true, true, window, cx);
+                                            pane.split(SplitDirection::Up, split_mode, window, cx);
+                                        }),
+                                    )
+                                    .entry(
+                                        localization::localized_str!("Split Down"),
+                                        Some(SplitDown { mode: split_mode }.boxed_clone()),
+                                        window.handler_for(&pane, move |pane, window, cx| {
+                                            pane.activate_item(ix, true, true, window, cx);
+                                            pane.split(SplitDirection::Down, split_mode, window, cx);
+                                        }),
+                                    );
+                            }
+                        }
+
                         if let Some(entry) = single_entry_to_resolve {
                             let project_path = pane
                                 .read(cx)
@@ -4339,15 +4377,9 @@ fn default_render_tab_bar_buttons(
     if !pane.has_focus(window, cx) && !pane.context_menu_focused(window, cx) {
         return (None, None);
     }
-    let (can_clone, can_split_move) = match pane.active_item() {
-        Some(active_item) if active_item.can_split(cx) => (true, false),
-        Some(_) => (false, pane.items_len() > 1),
-        None => (false, false),
-    };
-    // Ideally we would return a vec of elements here to pass directly to the [TabBar]'s
-    // `end_slot`, but due to needing a view here that isn't possible.
+    // Keep only the "+" button on the tab bar; split actions live in the tab
+    // context menu and zoom/fullscreen button is intentionally removed.
     let right_children = h_flex()
-        // Instead we need to replicate the spacing from the [TabBar]'s `end_slot` here.
         .gap(DynamicSpacing::Base04.rems(cx))
         .child(
             PopoverMenu::new("pane-tab-bar-popover-menu")
@@ -4373,51 +4405,6 @@ fn default_render_tab_bar_buttons(
                     }))
                 }),
         )
-        .child(
-            PopoverMenu::new("pane-tab-bar-split")
-                .trigger_with_tooltip(
-                    IconButton::new("split", IconName::Split)
-                        .icon_size(IconSize::Small)
-                        .disabled(!can_clone && !can_split_move),
-                    Tooltip::text(localization::localized_str!("Split Pane")),
-                )
-                .anchor(Anchor::TopRight)
-                .with_handle(pane.split_item_context_menu_handle.clone())
-                .menu(move |window, cx| {
-                    ContextMenu::build(window, cx, |menu, _, _| {
-                        let mode = SplitMode::MovePane;
-                        if can_split_move {
-                            menu.action(localization::localized_str!("Split Right"), SplitRight { mode }.boxed_clone())
-                                .action(localization::localized_str!("Split Left"), SplitLeft { mode }.boxed_clone())
-                                .action(localization::localized_str!("Split Up"), SplitUp { mode }.boxed_clone())
-                                .action(localization::localized_str!("Split Down"), SplitDown { mode }.boxed_clone())
-                        } else {
-                            menu.action(localization::localized_str!("Split Right"), SplitRight::default().boxed_clone())
-                                .action(localization::localized_str!("Split Left"), SplitLeft::default().boxed_clone())
-                                .action(localization::localized_str!("Split Up"), SplitUp::default().boxed_clone())
-                                .action(localization::localized_str!("Split Down"), SplitDown::default().boxed_clone())
-                        }
-                    })
-                    .into()
-                }),
-        )
-        .child({
-            let zoomed = pane.is_zoomed();
-            IconButton::new("toggle_zoom", IconName::Maximize)
-                .icon_size(IconSize::Small)
-                .toggle_state(zoomed)
-                .selected_icon(IconName::Minimize)
-                .on_click(cx.listener(|pane, _, window, cx| {
-                    pane.toggle_zoom(&crate::ToggleZoom, window, cx);
-                }))
-                .tooltip(move |_window, cx| {
-                    Tooltip::for_action(
-                        if zoomed { localization::localized_str!("Zoom Out") } else { localization::localized_str!("Zoom In") },
-                        &ToggleZoom,
-                        cx,
-                    )
-                })
-        })
         .into_any_element()
         .into();
     (None, right_children)
@@ -4632,12 +4619,32 @@ impl Render for Pane {
                     })
                     .map(|div| {
                         if let Some(item) = self.active_item() {
+                            let floating_items: Vec<_> =
+                                self.toolbar.read(cx).floating_items().collect();
                             div.id("pane_placeholder")
                                 .v_flex()
                                 .size_full()
                                 .overflow_hidden()
                                 .child(self.toolbar.clone())
-                                .child(item.to_any_view())
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .w_full()
+                                        .relative()
+                                        .overflow_hidden()
+                                        .child(item.to_any_view())
+                                        .when(!floating_items.is_empty(), |this| {
+                                            this.child(
+                                                gpui::div()
+                                                    .absolute()
+                                                    .top(px(6.))
+                                                    .right(px(16.))
+                                                    .occlude()
+                                                    .children(floating_items),
+                                            )
+                                        }),
+                                )
                         } else {
                             let placeholder = div
                                 .id("pane_placeholder")

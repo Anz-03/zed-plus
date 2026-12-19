@@ -7,8 +7,8 @@ use anyhow::Result;
 use editor::{Editor, EditorEvent};
 use gpui::{
     Action, App, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ListSizingBehavior, Pixels, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, Window, uniform_list,
+    HighlightStyle, IntoElement, ListSizingBehavior, Pixels, StyledText, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, uniform_list,
 };
 use language::{Buffer, Point, ToOffset as _, ToPoint as _};
 use project::search::{SearchQuery, SearchResult};
@@ -17,9 +17,13 @@ use ui::{Divider, IconButtonShape, Tooltip, prelude::*};
 use util::paths::{PathMatcher, PathStyle};
 use workspace::dock::{DockPosition, Panel, PanelEvent};
 use workspace::notifications::NotifyTaskExt as _;
+use workspace::searchable::SearchableItemHandle as _;
 use workspace::{DeploySearch, Workspace};
 
-use crate::{SearchOptions, ToggleSearchPanel};
+use crate::{
+    FocusSearch, SearchOptions, ToggleCaseSensitive, ToggleRegex, ToggleReplace,
+    ToggleSearchPanel, ToggleWholeWord,
+};
 
 const SEARCH_PANEL_KEY: &str = "SearchPanel";
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(220);
@@ -443,6 +447,131 @@ impl SearchPanel {
         .detach_and_notify_err(self.workspace.clone(), window, cx);
     }
 
+    pub fn deploy_search(
+        workspace: &mut Workspace,
+        action: &DeploySearch,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        let Some(panel) = workspace.panel::<SearchPanel>(cx) else {
+            return false;
+        };
+
+        let query_seed = workspace.active_item(cx).and_then(|item| {
+            if let Some(buffer_search_query) =
+                crate::project_search::buffer_search_query(workspace, item.as_ref(), cx)
+            {
+                return Some(buffer_search_query.as_str().to_string());
+            }
+            let editor = item.act_as::<Editor>(cx)?;
+            let query = editor.query_suggestion(None, window, cx);
+            if query.is_empty() { None } else { Some(query) }
+        });
+
+        workspace.focus_panel::<SearchPanel>(window, cx);
+
+        panel.update(cx, |this, cx| {
+            if action.replace_enabled {
+                this.show_replace = true;
+            }
+            if let Some(regex) = action.regex {
+                this.options.set(SearchOptions::REGEX, regex);
+            }
+            if let Some(case_sensitive) = action.case_sensitive {
+                this.options
+                    .set(SearchOptions::CASE_SENSITIVE, case_sensitive);
+            }
+            if let Some(whole_word) = action.whole_word {
+                this.options.set(SearchOptions::WHOLE_WORD, whole_word);
+            }
+            if let Some(include_ignored) = action.include_ignored {
+                this.options
+                    .set(SearchOptions::INCLUDE_IGNORED, include_ignored);
+            }
+            if let Some(included_files) = action.included_files.as_deref() {
+                this.show_filters = true;
+                this.include_editor.update(cx, |editor, cx| {
+                    editor.set_text(included_files, window, cx);
+                });
+            }
+            if let Some(excluded_files) = action.excluded_files.as_deref() {
+                this.show_filters = true;
+                this.exclude_editor.update(cx, |editor, cx| {
+                    editor.set_text(excluded_files, window, cx);
+                });
+            }
+
+            let effective_query = action
+                .query
+                .as_deref()
+                .filter(|q| !q.is_empty())
+                .map(|q| q.to_string())
+                .or(query_seed);
+
+            if let Some(query) = effective_query {
+                this.query_editor.update(cx, |editor, cx| {
+                    editor.set_text(query, window, cx);
+                });
+            }
+
+            this.query_editor.update(cx, |editor, cx| {
+                editor.select_all(&editor::actions::SelectAll, window, cx);
+            });
+
+            let has_query = !this.query_editor.read(cx).text(cx).is_empty();
+            if action.replace_enabled && has_query {
+                this.replace_editor.update(cx, |editor, cx| {
+                    editor.select_all(&editor::actions::SelectAll, window, cx);
+                });
+                let focus = this.replace_editor.focus_handle(cx);
+                window.focus(&focus, cx);
+            } else {
+                let focus = this.query_editor.focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+
+            if has_query {
+                this.schedule_search(false, window, cx);
+            } else {
+                cx.notify();
+            }
+        });
+
+        true
+    }
+
+    pub fn deploy_search_in_directory(
+        workspace: &mut Workspace,
+        directory: String,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        let Some(panel) = workspace.panel::<SearchPanel>(cx) else {
+            return false;
+        };
+
+        workspace.focus_panel::<SearchPanel>(window, cx);
+
+        panel.update(cx, |this, cx| {
+            this.show_filters = true;
+            this.include_editor.update(cx, |editor, cx| {
+                editor.set_text(directory, window, cx);
+            });
+            this.query_editor.update(cx, |editor, cx| {
+                editor.select_all(&editor::actions::SelectAll, window, cx);
+            });
+            let focus = this.query_editor.focus_handle(cx);
+            window.focus(&focus, cx);
+            if !this.query_editor.read(cx).text(cx).is_empty() {
+                this.schedule_search(false, window, cx);
+            } else {
+                cx.notify();
+            }
+        });
+
+        true
+    }
+
     fn toggle_collapse_all(&mut self, cx: &mut Context<Self>) {
         if self.collapsed_paths.len() < self.groups.len() {
             for g in &self.groups {
@@ -453,10 +582,6 @@ impl SearchPanel {
         }
         self.rebuild_flat_rows();
         cx.notify();
-    }
-
-    fn open_in_editor_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.dispatch_action(DeploySearch::default().boxed_clone(), cx);
     }
 }
 
@@ -525,7 +650,7 @@ impl Panel for SearchPanel {
 }
 
 impl Render for SearchPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible_files = self
             .groups
             .iter()
@@ -537,25 +662,65 @@ impl Render for SearchPanel {
         let word_active = self.options.contains(SearchOptions::WHOLE_WORD);
         let regex_active = self.options.contains(SearchOptions::REGEX);
 
+        let query_focused = self.query_editor.focus_handle(cx).is_focused(window);
+        let replace_focused = self.replace_editor.focus_handle(cx).is_focused(window);
+        let include_focused = self.include_editor.focus_handle(cx).is_focused(window);
+        let exclude_focused = self.exclude_editor.focus_handle(cx).is_focused(window);
+
         let summary_text: SharedString = if self.is_searching {
             localization::localized_str!("Searching...").into()
         } else if self.query_editor.read(cx).text(cx).is_empty() {
             "".into()
         } else {
-            localization::format_message(
+            let base = localization::format_message(
                 "{} results in {} files",
                 &[
                     ("0", self.total_matches.to_string()),
                     ("1", visible_files.to_string()),
                 ],
-            )
-            .into()
+            );
+            if self.total_matches >= 1000 {
+                format!("{base} · 结果较多，建议缩小搜索范围").into()
+            } else {
+                base.into()
+            }
         };
 
         v_flex()
             .size_full()
             .key_context("SearchPanel")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &ToggleCaseSensitive, window, cx| {
+                this.toggle_option(SearchOptions::CASE_SENSITIVE, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleWholeWord, window, cx| {
+                this.toggle_option(SearchOptions::WHOLE_WORD, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRegex, window, cx| {
+                this.toggle_option(SearchOptions::REGEX, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleReplace, _window, cx| {
+                this.show_replace = !this.show_replace;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.query_editor.update(cx, |editor, cx| {
+                    editor.select_all(&editor::actions::SelectAll, window, cx);
+                });
+                let focus = this.query_editor.focus_handle(cx);
+                window.focus(&focus, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                this.schedule_search(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+                if let Some(workspace) = this.workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| {
+                        let pane_focus = workspace.active_pane().read(cx).focus_handle(cx);
+                        window.focus(&pane_focus, cx);
+                    });
+                }
+            }))
             .bg(cx.theme().colors().panel_background)
             // Panel header
             .child(
@@ -597,19 +762,6 @@ impl Render for SearchPanel {
                                 .tooltip(Tooltip::text(localization::localized_str!(
                                     "Collapse All"
                                 ))),
-                            )
-                            .child(
-                                IconButton::new(
-                                    "search-panel-open-in-editor",
-                                    IconName::ArrowUpRight,
-                                )
-                                .icon_size(IconSize::XSmall)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_in_editor_tab(window, cx);
-                                }))
-                                .tooltip(Tooltip::text(localization::localized_str!(
-                                    "Open in Editor"
-                                ))),
                             ),
                     ),
             )
@@ -650,7 +802,11 @@ impl Render for SearchPanel {
                                     .rounded_sm()
                                     .bg(cx.theme().colors().editor_background)
                                     .border_1()
-                                    .border_color(cx.theme().colors().border_variant)
+                                    .border_color(if query_focused {
+                                        cx.theme().colors().border_focused
+                                    } else {
+                                        cx.theme().colors().border_variant
+                                    })
                                     .items_center()
                                     .child(div().flex_1().min_w_0().child(self.query_editor.clone()))
                                     .child(
@@ -732,7 +888,11 @@ impl Render for SearchPanel {
                                         .rounded_sm()
                                         .bg(cx.theme().colors().editor_background)
                                         .border_1()
-                                        .border_color(cx.theme().colors().border_variant)
+                                        .border_color(if replace_focused {
+                                            cx.theme().colors().border_focused
+                                        } else {
+                                            cx.theme().colors().border_variant
+                                        })
                                         .child(self.replace_editor.clone()),
                                 )
                                 .child(
@@ -763,7 +923,11 @@ impl Render for SearchPanel {
                                         .rounded_sm()
                                         .bg(cx.theme().colors().editor_background)
                                         .border_1()
-                                        .border_color(cx.theme().colors().border_variant)
+                                        .border_color(if include_focused {
+                                            cx.theme().colors().border_focused
+                                        } else {
+                                            cx.theme().colors().border_variant
+                                        })
                                         .child(self.include_editor.clone()),
                                 )
                                 .child(
@@ -774,7 +938,11 @@ impl Render for SearchPanel {
                                         .rounded_sm()
                                         .bg(cx.theme().colors().editor_background)
                                         .border_1()
-                                        .border_color(cx.theme().colors().border_variant)
+                                        .border_color(if exclude_focused {
+                                            cx.theme().colors().border_focused
+                                        } else {
+                                            cx.theme().colors().border_variant
+                                        })
                                         .child(self.exclude_editor.clone()),
                                 )
                                 .child(
@@ -946,12 +1114,43 @@ impl Render for SearchPanel {
                                                         .color(Color::Muted),
                                                 )
                                                 .child(
-                                                    div().flex_1().min_w_0().overflow_hidden().child(
-                                                        Label::new(item.line_text.clone())
-                                                            .size(LabelSize::XSmall)
-                                                            .single_line()
-                                                            .truncate(),
-                                                    ),
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .text_ui_xs(cx)
+                                                        .whitespace_nowrap()
+                                                        .truncate()
+                                                        .child({
+                                                            let text = item.line_text.clone();
+                                                            let range =
+                                                                item.match_byte_range.clone();
+                                                            if range.start < range.end
+                                                                && range.end <= text.len()
+                                                                && text.is_char_boundary(range.start)
+                                                                && text.is_char_boundary(range.end)
+                                                            {
+                                                                StyledText::new(text)
+                                                                    .with_highlights([(
+                                                                        range,
+                                                                        HighlightStyle {
+                                                                            background_color: Some(
+                                                                                cx.theme()
+                                                                                    .colors()
+                                                                                    .search_match_background,
+                                                                            ),
+                                                                            ..Default::default()
+                                                                        },
+                                                                    )])
+                                                                    .into_any_element()
+                                                            } else {
+                                                                Label::new(text)
+                                                                    .size(LabelSize::XSmall)
+                                                                    .single_line()
+                                                                    .truncate()
+                                                                    .into_any_element()
+                                                            }
+                                                        }),
                                                 )
                                                 .into_any_element()
                                         }

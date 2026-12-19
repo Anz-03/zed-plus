@@ -1888,8 +1888,21 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        const LARGE_FILE_READ_ONLY_BYTES: usize = 20 * 1024 * 1024;
+        let is_large_file = buffer.read(cx).len() > LARGE_FILE_READ_ONLY_BYTES;
         let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
-        Self::new(EditorMode::full(), buffer, project, window, cx)
+        let mut editor = Self::new(EditorMode::full(), buffer, project, window, cx);
+        if is_large_file {
+            // Keep syntax highlighting enabled (useful for colorful logs),
+            // while disabling edit mutations and heavy LSP features.
+            editor.read_only = true;
+            editor.enable_lsp_data = false;
+            editor.needs_initial_data_update = false;
+            editor.enable_runnables = false;
+            editor.enable_code_lens = false;
+            editor.soft_wrap_mode_override = Some(language_settings::SoftWrap::None);
+        }
+        editor
     }
 
     pub fn for_multibuffer(

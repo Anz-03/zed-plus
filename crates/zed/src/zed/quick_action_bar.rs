@@ -98,11 +98,9 @@ impl QuickActionBar {
     }
 
     fn get_toolbar_item_location(&self) -> ToolbarItemLocation {
-        if self.show && self.active_editor().is_some() {
-            ToolbarItemLocation::PrimaryRight
-        } else {
-            ToolbarItemLocation::Hidden
-        }
+        // Quick action icons (search / cursor / settings filter) on the right
+        // side of the breadcrumbs bar are intentionally hidden; use shortcuts instead.
+        ToolbarItemLocation::Hidden
     }
 }
 

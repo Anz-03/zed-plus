@@ -666,8 +666,8 @@ pub(crate) fn paint_compact_graph_row(
         )
     };
 
-    let top_y = bounds.origin.y;
-    let bottom_y = bounds.origin.y + bounds.size.height;
+    let top_y = bounds.origin.y - px(1.0);
+    let bottom_y = bounds.origin.y + bounds.size.height + px(1.0);
     let center_y = bounds.origin.y + bounds.size.height / 2.0;
 
     for line in &graph_data.lines {
@@ -766,14 +766,6 @@ pub(crate) fn paint_compact_graph_row(
         let node_color = accents.color_for_index(commit_entry.color_idx as u32);
         let is_merge = commit_entry.data.parents.len() > 1;
 
-        fill_circle(
-            commit_x,
-            center_y,
-            COMPACT_CIRCLE_RADIUS + px(1.5),
-            row_bg,
-            window,
-        );
-
         if is_head {
             fill_circle(
                 commit_x,
@@ -825,6 +817,78 @@ pub(crate) fn paint_compact_graph_row(
             );
         } else {
             fill_circle(commit_x, center_y, COMPACT_CIRCLE_RADIUS, node_color, window);
+        }
+    }
+}
+
+/// Paints vertical continuation lines for a non-commit child row (e.g. an expanded
+/// changed-file row) inserted immediately after commit `after_commit_row_index`.
+pub fn paint_compact_graph_continuation_row(
+    after_commit_row_index: usize,
+    graph_data: &GraphData,
+    accents: &AccentColors,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let clamp_col = |col: usize| col.min(MAX_COMPACT_LANES - 1);
+    let col_x = |col: usize| {
+        lane_center_x(
+            bounds,
+            clamp_col(col) as f32,
+            COMPACT_LEFT_PADDING,
+            COMPACT_LANE_WIDTH,
+        )
+    };
+
+    let top_y = bounds.origin.y - px(1.0);
+    let bottom_y = bounds.origin.y + bounds.size.height + px(1.0);
+
+    for line in &graph_data.lines {
+        if after_commit_row_index < line.full_interval.start
+            || after_commit_row_index >= line.full_interval.end
+        {
+            continue;
+        }
+        let line_color = accents.color_for_index(line.color_idx as u32);
+        let mut prev_row = line.full_interval.start;
+        let mut prev_col = line.child_column;
+
+        for segment in &line.segments {
+            match segment {
+                CommitLineSegment::Straight { to_row } => {
+                    if after_commit_row_index >= prev_row && after_commit_row_index < *to_row {
+                        paint_compact_vertical_segment(
+                            col_x(prev_col),
+                            top_y,
+                            bottom_y,
+                            line_color,
+                            window,
+                        );
+                    }
+                    prev_row = *to_row;
+                }
+                CommitLineSegment::Curve {
+                    to_column,
+                    on_row,
+                    curve_kind,
+                } => {
+                    if after_commit_row_index >= prev_row && after_commit_row_index < *on_row {
+                        let col = match curve_kind {
+                            CurveKind::Merge => *to_column,
+                            CurveKind::Checkout => prev_col,
+                        };
+                        paint_compact_vertical_segment(
+                            col_x(col),
+                            top_y,
+                            bottom_y,
+                            line_color,
+                            window,
+                        );
+                    }
+                    prev_col = *to_column;
+                    prev_row = *on_row;
+                }
+            }
         }
     }
 }

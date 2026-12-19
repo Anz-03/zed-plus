@@ -59,6 +59,7 @@ pub enum ToolbarItemLocation {
     PrimaryLeft,
     PrimaryRight,
     Secondary,
+    Floating,
 }
 
 pub struct Toolbar {
@@ -69,9 +70,24 @@ pub struct Toolbar {
 
 impl Toolbar {
     fn has_any_visible_items(&self) -> bool {
-        self.items
-            .iter()
-            .any(|(_item, location)| *location != ToolbarItemLocation::Hidden)
+        self.items.iter().any(|(_item, location)| {
+            matches!(
+                location,
+                ToolbarItemLocation::PrimaryLeft
+                    | ToolbarItemLocation::PrimaryRight
+                    | ToolbarItemLocation::Secondary
+            )
+        })
+    }
+
+    pub fn floating_items(&self) -> impl Iterator<Item = AnyView> + '_ {
+        self.items.iter().filter_map(|(item, location)| {
+            if *location == ToolbarItemLocation::Floating {
+                Some(item.to_any())
+            } else {
+                None
+            }
+        })
     }
 
     fn left_items(&self) -> impl Iterator<Item = &dyn ToolbarItemViewHandle> {
@@ -119,10 +135,10 @@ impl Render for Toolbar {
         v_flex()
             .group("toolbar")
             .relative()
-            .py(DynamicSpacing::Base06.rems(cx))
+            .py_0()
             .px(DynamicSpacing::Base08.rems(cx))
             .when(has_left_items || has_right_items, |this| {
-                this.gap(DynamicSpacing::Base06.rems(cx))
+                this.gap_0()
             })
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
@@ -130,14 +146,16 @@ impl Render for Toolbar {
             .when(has_left_items || has_right_items, |this| {
                 this.child(
                     h_flex()
-                        .items_start()
+                        .items_center()
                         .justify_between()
                         .gap(DynamicSpacing::Base08.rems(cx))
                         .when(has_left_items, |this| {
                             this.child(
                                 h_flex()
-                                    .min_h_8()
+                                    .min_h(px(22.))
+                                    .h(px(22.))
                                     .flex_auto()
+                                    .items_center()
                                     .justify_start()
                                     .overflow_x_hidden()
                                     .children(self.left_items().map(|item| item.to_any())),
@@ -146,7 +164,8 @@ impl Render for Toolbar {
                         .when(has_right_items, |this| {
                             this.child(
                                 h_flex()
-                                    .h_8()
+                                    .h(px(22.))
+                                    .items_center()
                                     .flex_row_reverse()
                                     .when(has_left_items, |this| this.flex_none())
                                     .justify_end()

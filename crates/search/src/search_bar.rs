@@ -79,6 +79,7 @@ pub(crate) fn input_base_styles(border_color: Hsla, map: impl FnOnce(Div) -> Div
         .border_color(border_color)
         .rounded_md()
 }
+#[allow(dead_code)]
 pub(crate) fn filter_search_results_input(
     border_color: Hsla,
     map: impl FnOnce(Div) -> Div,

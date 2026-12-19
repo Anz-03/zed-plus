@@ -2107,17 +2107,10 @@ impl DebugPanel {
     fn toggle_zoom(
         &mut self,
         _: &workspace::ToggleZoom,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) {
-        if self.is_zoomed {
-            cx.emit(PanelEvent::ZoomOut);
-        } else {
-            if !self.focus_handle(cx).contains_focused(window, cx) {
-                cx.focus_self(window);
-            }
-            cx.emit(PanelEvent::ZoomIn);
-        }
+        // Full-screen / pane zoom mode is intentionally disabled.
     }
 
     fn label_for_child_session(

@@ -217,6 +217,10 @@ pub fn init(cx: &mut App) {
                 cx.propagate();
                 return;
             }
+            if crate::SearchPanel::deploy_search(workspace, action, window, cx) {
+                cx.notify();
+                return;
+            }
             ProjectSearchView::deploy_search(workspace, action, window, cx);
             cx.notify();
         });
@@ -225,11 +229,24 @@ pub fn init(cx: &mut App) {
                 cx.propagate();
                 return;
             }
+            if crate::SearchPanel::deploy_search(workspace, &DeploySearch::default(), window, cx) {
+                cx.notify();
+                return;
+            }
             ProjectSearchView::new_search(workspace, action, window, cx);
             cx.notify();
         });
         workspace.register_action(
             move |workspace, action: &zed_actions::search::NewSearchInDirectory, window, cx| {
+                if crate::SearchPanel::deploy_search_in_directory(
+                    workspace,
+                    action.directory.clone(),
+                    window,
+                    cx,
+                ) {
+                    cx.notify();
+                    return;
+                }
                 ProjectSearchView::new_search_with_filter(
                     workspace,
                     action.directory.clone(),

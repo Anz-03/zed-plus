@@ -58,9 +58,24 @@ impl TableView {
         }
     }
 
+    /// Estimate column width from the largest displayed number and font metrics.
+    fn estimate_identifier_column_width(max_number: usize) -> f32 {
+        let digit_count = if max_number == 0 {
+            1
+        } else {
+            (max_number as f32).log10().floor() as usize + 1
+        };
+
+        // Approximate tabular digit advance for the default 14px UI font (~0.62em).
+        let char_width_px = 14.0 * 0.62;
+        let base_width = (digit_count as f32) * char_width_px;
+        let padding = 20.0;
+        let min_width = 60.0;
+        (base_width + padding).max(min_width)
+    }
+
     /// Calculate width needed for line numbers (can be multi-line)
     fn calculate_line_number_width(&self) -> f32 {
-        // Find the maximum line number that could be displayed
         let max_line_number = self
             .engine
             .contents
@@ -73,34 +88,12 @@ impl TableView {
             .max()
             .unwrap_or_default();
 
-        let digit_count = if max_line_number == 0 {
-            1
-        } else {
-            (max_line_number as f32).log10().floor() as usize + 1
-        };
-
-        let char_width_px = 9.0; // TODO: get real width of the characters
-        let base_width = (digit_count as f32) * char_width_px;
-        let padding = 20.0;
-        let min_width = 60.0;
-        (base_width + padding).max(min_width)
+        Self::estimate_identifier_column_width(max_line_number)
     }
 
     /// Calculate width needed for sequential row numbers
     fn calculate_row_number_width(&self) -> f32 {
-        let max_row_number = self.engine.contents.rows.len();
-
-        let digit_count = if max_row_number == 0 {
-            1
-        } else {
-            (max_row_number as f32).log10().floor() as usize + 1
-        };
-
-        let char_width_px = 9.0; // TODO: get real width of the characters
-        let base_width = (digit_count as f32) * char_width_px;
-        let padding = 20.0;
-        let min_width = 60.0;
-        (base_width + padding).max(min_width)
+        Self::estimate_identifier_column_width(self.engine.contents.rows.len())
     }
 
     pub(crate) fn create_row_identifier_header(

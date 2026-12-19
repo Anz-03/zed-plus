@@ -1393,7 +1393,7 @@ impl TitleBar {
             ))
             .child(action_button(
                 "title-bar-open-extensions",
-                IconName::Blocks,
+                IconName::Box,
                 false,
                 localization::localized_str!("Extensions"),
                 zed_actions::Extensions::default().boxed_clone(),

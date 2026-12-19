@@ -183,6 +183,9 @@ pub enum HighlightKey {
     SelectedTextHighlight,
     SyntaxTreeView(usize),
     VimExchange,
+    VsCodeSettingActive,
+    VsCodeSettingOverridden,
+    VsCodeSettingUnsupported,
 }
 
 pub trait ToDisplayPoint {
